@@ -9,11 +9,14 @@ import { Tooltip } from "bootstrap";
 import commonMixins from "../../mixins/CommonMixins";
 import { mailbox } from "../../stores/mailbox";
 import { sanitizeHTML } from "../../utils/sanitize";
+import { extractStructuredData, mayHaveStructuredData } from "../../utils/structuredData";
 import { textToHTML } from "../../utils/textToHTML";
 import hljs from "highlight.js/lib/core";
 import xml from "highlight.js/lib/languages/xml";
+import json from "highlight.js/lib/languages/json";
 
 hljs.registerLanguage("html", xml);
+hljs.registerLanguage("json", json);
 
 export default {
 	components: {
@@ -44,6 +47,7 @@ export default {
 			availableTags: [],
 			messageTags: [],
 			loadHeaders: false,
+			showStructuredData: false, // the JSON-LD is only parsed once shown
 			htmlScore: false,
 			htmlScoreColor: false,
 			linkCheckErrors: false,
@@ -85,6 +89,18 @@ export default {
 				mailbox.showLinkCheck ||
 				(mailbox.showSpamCheck && (mailbox.uiConfig.SpamAssassin || mailbox.uiConfig.Rspamd))
 			);
+		},
+
+		// whether the HTML may contain JSON-LD (a cheap check, nothing is parsed)
+		hasStructuredData() {
+			return mayHaveStructuredData(this.message.HTML);
+		},
+
+		// JSON-LD blocks in the HTML, which are removed from the preview. Only parsed once opened.
+		structuredData() {
+			return this.showStructuredData
+				? extractStructuredData(this.message.HTML)
+				: { blocks: [], truncated: false };
 		},
 
 		// remove bad HTML, JavaScript, iframes etc
@@ -200,6 +216,20 @@ export default {
 			hljs.highlightAll();
 		},
 
+		// shown (and only parsed) on request
+		toggleStructuredData() {
+			this.showStructuredData = !this.showStructuredData;
+			if (!this.showStructuredData) {
+				return;
+			}
+			this.$nextTick(() => {
+				this.$el.querySelectorAll('[data-testid="structured-data"] code.language-json').forEach((el) => {
+					delete el.dataset.highlighted;
+					hljs.highlightElement(el);
+				});
+			});
+		},
+
 		resizeIframe(el) {
 			const i = el.target;
 			if (i.contentWindow?.document?.body) {
@@ -278,7 +308,7 @@ export default {
 <template>
 	<div v-if="message" id="message-view" class="px-2 px-md-0 mh-100">
 		<div class="row w-100">
-			<div class="col-md">
+			<div class="col-md min-w-0">
 				<table class="messageHeaders">
 					<tbody>
 						<tr>
@@ -296,14 +326,16 @@ export default {
 								</span>
 								<span v-else> [ Unknown ] </span>
 
-								<span
+								<button
 									v-if="message.ListUnsubscribe.Header != ''"
-									class="small ms-3 link"
+									type="button"
+									class="small ms-3 link border-0 bg-transparent p-0 align-baseline"
 									:title="
 										showUnsubscribe
 											? 'Hide unsubscribe information'
 											: 'Show unsubscribe information'
 									"
+									:aria-expanded="showUnsubscribe"
 									@click="showUnsubscribe = !showUnsubscribe"
 								>
 									Unsubscribe
@@ -311,7 +343,20 @@ export default {
 										class="bi bi bi-info-circle"
 										:class="{ 'text-danger': message.ListUnsubscribe.Errors != '' }"
 									></i>
-								</span>
+								</button>
+
+								<button
+									v-if="hasStructuredData"
+									type="button"
+									class="small ms-3 link border-0 bg-transparent p-0 align-baseline"
+									data-testid="structured-data-toggle"
+									:title="showStructuredData ? 'Hide structured data' : 'Show structured data (JSON-LD)'"
+									:aria-expanded="showStructuredData"
+									@click="toggleStructuredData"
+								>
+									Structured data
+									<i class="bi bi-braces"></i>
+								</button>
 							</td>
 						</tr>
 						<tr class="small">
@@ -433,7 +478,7 @@ export default {
 							:class="showUnsubscribe ? '' : 'd-none'"
 						>
 							<th>Unsubscribe</th>
-							<td>
+							<td class="fit-x text-break">
 								<span v-if="message.ListUnsubscribe.Links.length" class="text-muted small me-2">
 									<template v-for="(u, i) in message.ListUnsubscribe.Links">
 										<template v-if="i > 0">, </template>
@@ -462,6 +507,27 @@ export default {
 						</tr>
 					</tbody>
 				</table>
+				<div
+					v-if="hasStructuredData && showStructuredData"
+					class="small mt-3"
+					data-testid="structured-data"
+				>
+					<div class="mb-1">Structured data (JSON-LD), shown as found in the HTML.</div>
+					<div class="structured-data-panel">
+						<div v-if="!structuredData.blocks.length" class="text-muted">No blocks found.</div>
+						<div v-for="(b, i) in structuredData.blocks" :key="i" class="mb-2">
+							<div v-if="b.error" class="text-danger">Invalid JSON: {{ b.error }}</div>
+							<div v-if="b.note" class="text-muted">{{ b.note }}</div>
+							<pre
+								data-testid="structured-data-block"
+								class="structured-data-block"
+							><code :class="b.error ? '' : 'language-json'">{{ b.text }}</code></pre>
+						</div>
+						<div v-if="structuredData.truncated" class="text-muted">
+							Some blocks are not shown because there are too many, or they are too large.
+						</div>
+					</div>
+				</div>
 			</div>
 			<div
 				v-if="(message.Attachments && message.Attachments.length) || (message.Inline && message.Inline.length)"
