@@ -9,7 +9,39 @@ export const MAX_BLOCK_LENGTH = 64 << 10;
 export const MAX_FORMATTED_LENGTH = 128 << 10;
 export const MAX_TOTAL_LENGTH = 512 << 10;
 
+// Formatting cost grows with the square of the nesting depth, and is only known after the memory is spent, so the
+// depth is measured on the source text first. Real markup is only a handful of levels deep.
+export const MAX_DEPTH = 64;
+
 const hint = /ld\+json/i;
+
+// Whether valid JSON text nests brackets deeper than `limit` (brackets inside strings are ignored). Stops at the first excess.
+const exceedsDepth = (text, limit) => {
+	let depth = 0;
+	let inString = false;
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (inString) {
+			if (c === "\\") {
+				i++;
+			} else if (c === '"') {
+				inString = false;
+			}
+		} else if (c === '"') {
+			inString = true;
+		} else if (c === "[" || c === "{") {
+			if (++depth > limit) {
+				return true;
+			}
+		} else if (c === "]" || c === "}") {
+			depth--;
+		}
+	}
+	return false;
+};
+
+// a cheap check (no parsing) for whether HTML may contain structured data
+export const mayHaveStructuredData = (html) => !!html && hint.test(html);
 
 /**
  * Returns the `application/ld+json` script blocks in an HTML message, as
@@ -23,7 +55,7 @@ const hint = /ld\+json/i;
 export const extractStructuredData = (html, parser = new DOMParser()) => {
 	const result = { blocks: [], truncated: false };
 	let total = 0;
-	if (!html || !hint.test(html)) {
+	if (!mayHaveStructuredData(html)) {
 		return result;
 	}
 
@@ -49,16 +81,19 @@ export const extractStructuredData = (html, parser = new DOMParser()) => {
 		}
 
 		if (!block.error) {
-			try {
-				const formatted = JSON.stringify(value, null, 2);
-				if (formatted.length <= MAX_FORMATTED_LENGTH) {
-					block.text = formatted;
-				} else {
-					block.note = "Not formatted, as the formatted JSON would be too large";
-				}
-			} catch {
-				// very deeply nested JSON is valid, but exceeds the call stack when formatted
+			if (exceedsDepth(raw, MAX_DEPTH)) {
 				block.note = "Not formatted, as the JSON is too deeply nested";
+			} else {
+				try {
+					const formatted = JSON.stringify(value, null, 2);
+					if (formatted.length <= MAX_FORMATTED_LENGTH) {
+						block.text = formatted;
+					} else {
+						block.note = "Not formatted, as the formatted JSON would be too large";
+					}
+				} catch {
+					block.note = "Not formatted, as the JSON is too deeply nested";
+				}
 			}
 		}
 

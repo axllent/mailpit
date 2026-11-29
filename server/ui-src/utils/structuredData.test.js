@@ -5,6 +5,7 @@ import {
 	extractStructuredData,
 	MAX_BLOCK_LENGTH,
 	MAX_BLOCKS,
+	MAX_DEPTH,
 	MAX_FORMATTED_LENGTH,
 	MAX_TOTAL_LENGTH,
 } from "./structuredData.js";
@@ -95,4 +96,33 @@ test("the total size shown is limited", () => {
 	assert.ok(r.blocks.length > 1 && r.blocks.length < 12);
 	assert.equal(r.truncated, true);
 	assert.ok(r.blocks.reduce((n, b) => n + b.text.length, 0) <= MAX_TOTAL_LENGTH);
+});
+
+test("nesting over the depth limit is shown as written, without formatting", () => {
+	// control: right at the limit is formatted
+	const ok = extract(page(ld(nested(MAX_DEPTH))));
+	assert.equal(ok.blocks[0].note, "");
+	assert.equal(ok.blocks[0].text, JSON.stringify(JSON.parse(nested(MAX_DEPTH)), null, 2));
+
+	// one level over is not
+	const over = extract(page(ld(nested(MAX_DEPTH + 1))));
+	assert.equal(over.blocks[0].text, nested(MAX_DEPTH + 1));
+	assert.notEqual(over.blocks[0].note, "");
+	assert.equal(over.blocks[0].error, "");
+});
+
+test("brackets inside strings do not count towards the depth", () => {
+	const json = JSON.stringify({ a: "[".repeat(MAX_DEPTH * 2) + '\\"' + "{".repeat(MAX_DEPTH * 2) });
+	const r = extract(page(ld(json)));
+	assert.equal(r.blocks[0].note, "");
+	assert.equal(r.blocks[0].text, JSON.stringify(JSON.parse(json), null, 2));
+});
+
+test("many deeply nested blocks are cheap", () => {
+	const block = ld(nested(6000));
+	const start = performance.now();
+	const r = extract(page(...Array.from({ length: MAX_BLOCKS }, () => block)));
+	assert.ok(performance.now() - start < 2000);
+	assert.equal(r.blocks.length, MAX_BLOCKS);
+	assert.ok(r.blocks.every((b) => b.text === nested(6000) && b.note !== ""));
 });
