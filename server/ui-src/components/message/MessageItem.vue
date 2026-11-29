@@ -350,7 +350,9 @@ export default {
 									type="button"
 									class="small ms-3 link border-0 bg-transparent p-0 align-baseline"
 									data-testid="structured-data-toggle"
-									:title="showStructuredData ? 'Hide structured data' : 'Show structured data (JSON-LD)'"
+									:title="
+										showStructuredData ? 'Hide structured data' : 'Show structured data (JSON-LD)'
+									"
 									:aria-expanded="showStructuredData"
 									@click="toggleStructuredData"
 								>
@@ -507,11 +509,7 @@ export default {
 						</tr>
 					</tbody>
 				</table>
-				<div
-					v-if="hasStructuredData && showStructuredData"
-					class="small mt-3"
-					data-testid="structured-data"
-				>
+				<div v-if="hasStructuredData && showStructuredData" class="small mt-3" data-testid="structured-data">
 					<div class="mb-1">Structured data (JSON-LD), shown as found in the HTML.</div>
 					<div class="structured-data-panel">
 						<div v-if="!structuredData.blocks.length" class="text-muted">No blocks found.</div>
