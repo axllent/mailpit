@@ -60,8 +60,10 @@ export default {
 			scaleHTMLPreview: "display",
 			// keys names match bootstrap icon names
 			responsiveSizes: {
-				phone: "width: 322px; height: 570px",
-				tablet: "width: 768px; height: 1024px",
+				// widths include 2 x 8px body padding (see applyPreviewPadding), so the
+				// email content renders at 360px (phone) / 768px (tablet).
+				phone: "width: 376px; height: 570px",
+				tablet: "width: 784px; height: 1024px",
 				display: "width: 100%; height: 100%",
 			},
 		};
@@ -123,6 +125,7 @@ export default {
 		},
 
 		scaleHTMLPreview(v) {
+			this.applyPreviewPadding();
 			if (v === "display") {
 				window.setTimeout(() => {
 					this.resizeIFrames();
@@ -228,6 +231,19 @@ export default {
 					hljs.highlightElement(el);
 				});
 			});
+		},
+
+		// Add 8px body padding in the phone & tablet previews to simulate the margin of mobile mail clients.
+		applyPreviewPadding() {
+			const body = document.getElementById("preview-html")?.contentWindow?.document?.body;
+			if (body) {
+				body.style.padding = this.scaleHTMLPreview === "display" ? "" : "8px";
+			}
+		},
+
+		onPreviewLoad(el) {
+			this.applyPreviewPadding();
+			this.resizeIframe(el);
 		},
 
 		resizeIframe(el) {
@@ -832,7 +848,7 @@ export default {
 						frameborder="0"
 						style="width: 100%; height: 100%; background: #fff"
 						sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads"
-						@load="resizeIframe"
+						@load="onPreviewLoad"
 					>
 					</iframe>
 				</div>

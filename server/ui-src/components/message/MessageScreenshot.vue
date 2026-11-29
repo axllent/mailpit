@@ -149,13 +149,21 @@ export default {
 
 			const i = document.getElementById("screenshot-html");
 
+			// Body padding added below (left and right), so the content keeps the intended viewport width.
+			// The phone & tablet previews already include this padding in their width.
+			const padding = 8;
+			const rv = document.getElementById("responsive-view");
+			if (!rv || !(rv.classList.contains("phone") || rv.classList.contains("tablet"))) {
+				width += padding * 2;
+			}
+
 			// set the iframe width
 			i.style.width = width + "px";
 
 			const body = i.contentWindow.document.querySelector("body");
 
 			// Add body padding to prevent content touching edge of screenshot.
-			body.style.padding = "20px";
+			body.style.padding = padding + "px";
 
 			// take screenshot of iframe
 			domToPng(body, {
