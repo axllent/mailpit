@@ -68,7 +68,7 @@ export default {
 					"xml:lang",
 					"background", // needed for background= URL replacement below
 				],
-				FORBID_TAGS: ["script", "noscript"],
+				FORBID_TAGS: ["script", "noscript", "form"],
 			});
 
 			// create temporary document to manipulate
@@ -76,6 +76,13 @@ export default {
 			doc.open();
 			doc.writeln(h);
 			doc.close();
+
+			// remove <meta http-equiv="refresh">, which would navigate the screenshot iframe
+			for (const m of doc.querySelectorAll("meta[http-equiv]")) {
+				if ((m.getAttribute("http-equiv") || "").trim().toLowerCase() === "refresh") {
+					m.remove();
+				}
+			}
 
 			// replace any url(...) links in <style> blocks
 			const styles = doc.getElementsByTagName("style");
@@ -192,6 +199,7 @@ export default {
 		v-if="html"
 		id="screenshot-html"
 		:srcdoc="html"
+		sandbox="allow-same-origin"
 		frameborder="0"
 		style="position: absolute; margin-left: -100000px"
 		@load="doScreenshot"
