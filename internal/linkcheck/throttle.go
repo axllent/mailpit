@@ -3,6 +3,7 @@ package linkcheck
 import (
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"net/url"
 	"strings"
 	"sync"
@@ -105,49 +106,96 @@ func (r *registry) evictLocked() {
 	delete(r.entries, k.domain)
 }
 
+// resultCacheCap is the most results kept. Together with maxCachedStatusLen it bounds the
+// memory used, whatever the number or length of the URLs being checked.
+const resultCacheCap = 5000
+
+// maxCachedStatusLen is the longest status text that will be cached, anything longer is not kept.
+const maxCachedStatusLen = 256
+
+// resultKey is a fixed size digest of a URL, so the memory used does not depend on URL length.
+type resultKey [sha256.Size]byte
+
 type cachedResult struct {
-	link    Link
-	expires time.Time
+	key        resultKey
+	statusCode int
+	status     string
+	expires    time.Time
 }
 
+// resultCache is a bounded cache of link check results. Every entry has the same TTL, so the
+// insertion order is also the expiry order: the oldest entries are at the front of the list
+// and are dropped first, which keeps every operation O(1) without scanning the map.
 type resultCache struct {
 	mu      sync.Mutex
-	entries map[string]cachedResult
+	entries map[resultKey]*list.Element // value is *cachedResult
+	order   *list.List                  // front = oldest
 }
 
 func newResultCache() *resultCache {
-	return &resultCache{entries: make(map[string]cachedResult)}
+	return &resultCache{
+		entries: make(map[resultKey]*list.Element),
+		order:   list.New(),
+	}
+}
+
+// removeLocked drops an element. Caller must hold c.mu.
+func (c *resultCache) removeLocked(e *list.Element) {
+	delete(c.entries, e.Value.(*cachedResult).key)
+	c.order.Remove(e)
 }
 
 func (c *resultCache) get(u string) (Link, bool) {
+	key := resultKey(sha256.Sum256([]byte(u)))
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.entries[u]
+
+	e, ok := c.entries[key]
 	if !ok {
 		return Link{}, false
 	}
-	if time.Now().After(e.expires) {
-		delete(c.entries, u)
+	r := e.Value.(*cachedResult)
+	if time.Now().After(r.expires) {
+		c.removeLocked(e)
 		return Link{}, false
 	}
 
-	return e.link, true
+	return Link{URL: u, StatusCode: r.statusCode, Status: r.status}, true
 }
 
 func (c *resultCache) put(u string, l Link) {
+	if len(l.Status) > maxCachedStatusLen {
+		return
+	}
+
+	key := resultKey(sha256.Sum256([]byte(u)))
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[u] = cachedResult{link: l, expires: time.Now().Add(resultCacheTTL)}
-	// Opportunistic sweep: when the cache grows past a threshold,
-	// drop expired entries. Avoids unbounded growth without a goroutine.
-	if len(c.entries) > 2*limiterRegistryCap {
-		now := time.Now()
-		for k, v := range c.entries {
-			if now.After(v.expires) {
-				delete(c.entries, k)
-			}
-		}
+
+	// taken under the lock so that expiry times never go backwards in the list
+	now := time.Now()
+
+	// replace any existing entry so that it moves to the back with a fresh expiry
+	if e, ok := c.entries[key]; ok {
+		c.removeLocked(e)
 	}
+
+	// drop expired entries from the front, then the oldest until there is room
+	for e := c.order.Front(); e != nil; e = c.order.Front() {
+		if !now.After(e.Value.(*cachedResult).expires) && c.order.Len() < resultCacheCap {
+			break
+		}
+		c.removeLocked(e)
+	}
+
+	c.entries[key] = c.order.PushBack(&cachedResult{
+		key:        key,
+		statusCode: l.StatusCode,
+		status:     l.Status,
+		expires:    now.Add(resultCacheTTL),
+	})
 }
 
 var (
