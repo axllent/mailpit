@@ -3,6 +3,8 @@ package apiv1
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/axllent/mailpit/config"
@@ -12,6 +14,7 @@ import (
 	"github.com/axllent/mailpit/internal/rspamd"
 	"github.com/axllent/mailpit/internal/spamassassin"
 	"github.com/axllent/mailpit/internal/storage"
+	"github.com/axllent/mailpit/internal/tools"
 )
 
 // HTMLCheck returns a summary of the HTML client support
@@ -42,8 +45,24 @@ func HTMLCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	checks, err := htmlcheck.RunTests(r.Context(), msg.HTML)
+	// refuse before waiting for a slot, as the checker parses the whole document several times
+	if len(msg.HTML) > htmlcheck.MaxHTMLBytes {
+		htmlCheckTooLarge(w)
+		return
+	}
+
+	release, err := tools.AcquireHTMLSlot(r.Context())
 	if err != nil {
+		// the client has gone, so there is nobody to send anything to
+		return
+	}
+	checks, err := htmlcheck.RunTests(r.Context(), msg.HTML)
+	release()
+	if err != nil {
+		if errors.Is(err, htmlcheck.ErrHTMLTooLarge) {
+			htmlCheckTooLarge(w)
+			return
+		}
 		httpError(w, err.Error())
 		return
 	}
@@ -52,6 +71,13 @@ func HTMLCheck(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(checks); err != nil {
 		httpError(w, err.Error())
 	}
+}
+
+// htmlCheckTooLarge responds that the HTML is too large to be checked
+func htmlCheckTooLarge(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusRequestEntityTooLarge)
+	_, _ = fmt.Fprintf(w, "The HTML of this message is too large to check (the limit is %d MiB)", htmlcheck.MaxHTMLBytes>>20)
 }
 
 // LinkCheck returns a summary of links in the email

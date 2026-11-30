@@ -55,8 +55,16 @@ func RunTests(ctx context.Context, msg *storage.Message, followRedirects bool) (
 	s := Response{}
 
 	c := &linkCollector{seen: make(map[string]bool)}
+
+	// parsing the HTML takes memory, so only a few documents are parsed at once
+	release, err := tools.AcquireHTMLSlot(ctx)
+	if err != nil {
+		return s, err
+	}
 	extractHTMLLinks(msg, c)
 	extractTextLinks(msg, c)
+	release()
+
 	s.Links = getHTTPStatuses(ctx, c.links, followRedirects)
 
 	for _, l := range s.Links {

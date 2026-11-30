@@ -259,7 +259,7 @@
           "other"
         ],
         "summary": "HTML check",
-        "description": "Returns the summary of the message HTML checker.\n\nThe ID can be set to `latest` to return the latest message.",
+        "description": "Returns the summary of the message HTML checker.\n\nThe ID can be set to `latest` to return the latest message.\n\nA message with HTML larger than 5 MiB is not checked (413).",
         "operationId": "HTMLCheckParams",
         "parameters": [
           {
@@ -295,6 +295,16 @@
           },
           "404": {
             "description": "Not found error will return a 404 status code",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
             "content": {
               "text/plain": {
                 "schema": {

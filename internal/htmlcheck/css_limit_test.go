@@ -9,8 +9,21 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/axllent/mailpit/config"
 )
+
+// parseHTML returns the parsed document of h
+func parseHTML(t *testing.T, h string) *goquery.Document {
+	t.Helper()
+
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return doc
+}
 
 func cssLinksHTML(base string, n int) string {
 	var sb strings.Builder
@@ -55,7 +68,11 @@ func TestRemoteCSSLimits(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			hits.Store(0)
-			out, err := inlineRemoteCSSWithLimits(context.Background(), cssLinksHTML(srv.URL, tt.links), tt.maxFiles, tt.maxBytes)
+			doc := parseHTML(t, cssLinksHTML(srv.URL, tt.links))
+			if err := inlineRemoteCSSWithLimits(context.Background(), doc, tt.maxFiles, tt.maxBytes); err != nil {
+				t.Fatal(err)
+			}
+			out, err := doc.Html()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +88,7 @@ func TestRemoteCSSLimits(t *testing.T) {
 	t.Run("duplicate hrefs fetched once", func(t *testing.T) {
 		hits.Store(0)
 		html := "<html><head>" + strings.Repeat(fmt.Sprintf(`<link rel="stylesheet" href="%s/same.css">`, srv.URL), 30) + "</head><body></body></html>"
-		if _, err := inlineRemoteCSS(context.Background(), html); err != nil {
+		if err := inlineRemoteCSS(context.Background(), parseHTML(t, html)); err != nil {
 			t.Fatal(err)
 		}
 		if got := hits.Load(); got != 1 {
@@ -93,7 +110,7 @@ func TestRemoteCSSCancelled(t *testing.T) {
 	defer srv.Close()
 
 	// control: a live context fetches the stylesheet
-	if _, err := inlineRemoteCSS(context.Background(), cssLinksHTML(srv.URL, 3)); err != nil {
+	if err := inlineRemoteCSS(context.Background(), parseHTML(t, cssLinksHTML(srv.URL, 3))); err != nil {
 		t.Fatal(err)
 	}
 	if got := hits.Load(); got != 3 {
@@ -104,7 +121,7 @@ func TestRemoteCSSCancelled(t *testing.T) {
 	hits.Store(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := inlineRemoteCSS(ctx, cssLinksHTML(srv.URL, 3)); err == nil {
+	if err := inlineRemoteCSS(ctx, parseHTML(t, cssLinksHTML(srv.URL, 3))); err == nil {
 		t.Error("expected an error for a cancelled context")
 	}
 	if got := hits.Load(); got != 0 {

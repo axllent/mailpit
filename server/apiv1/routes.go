@@ -404,12 +404,15 @@ var Routes = []Route{
 		Summary: "HTML check",
 		Description: "Returns the summary of the message HTML checker.\n" +
 			"\n" +
-			"The ID can be set to `latest` to return the latest message.",
+			"The ID can be set to `latest` to return the latest message.\n" +
+			"\n" +
+			"A message with HTML larger than 5 MiB is not checked (413).",
 		Params:              messageParams{},
 		Response:            htmlcheck.Response{},
 		ContentTypes:        []string{jsonType},
 		ResponseDescription: "HTMLCheckResponse",
 		NotFound:            true,
+		ExtraErrors:         []int{http.StatusRequestEntityTooLarge},
 	},
 	{
 		Method:  http.MethodGet,
