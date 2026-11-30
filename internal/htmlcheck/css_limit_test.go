@@ -85,6 +85,29 @@ func TestRemoteCSSLimits(t *testing.T) {
 		})
 	}
 
+	// exploit: a huge number of unique and invalid hrefs after the budget is spent must not change the result
+	// (the loop stops at the budget, so no per-link bookkeeping or logging happens beyond it)
+	t.Run("many links after the budget", func(t *testing.T) {
+		hits.Store(0)
+		var sb strings.Builder
+		sb.WriteString("<html><head>")
+		for i := range 20000 {
+			fmt.Fprintf(&sb, `<link rel="stylesheet" href="%s/u%d.css"><link rel="stylesheet" href="bad%d">`, srv.URL, i, i)
+		}
+		sb.WriteString("</head><body></body></html>")
+		doc := parseHTML(t, sb.String())
+		if err := inlineRemoteCSS(context.Background(), doc); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := doc.Html()
+		if got := hits.Load(); got != maxRemoteCSSFiles {
+			t.Errorf("fetched %d stylesheets, want %d", got, maxRemoteCSSFiles)
+		}
+		if got := strings.Count(out, "<style>"); got != maxRemoteCSSFiles {
+			t.Errorf("inlined %d style blocks, want %d", got, maxRemoteCSSFiles)
+		}
+	})
+
 	t.Run("duplicate hrefs fetched once", func(t *testing.T) {
 		hits.Store(0)
 		html := "<html><head>" + strings.Repeat(fmt.Sprintf(`<link rel="stylesheet" href="%s/same.css">`, srv.URL), 30) + "</head><body></body></html>"

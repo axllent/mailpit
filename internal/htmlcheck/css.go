@@ -160,24 +160,38 @@ func inlineRemoteCSS(ctx context.Context, doc *goquery.Document) error {
 
 // inlineRemoteCSSWithLimits adds the stylesheets to the document, in place.
 func inlineRemoteCSSWithLimits(ctx context.Context, doc *goquery.Document, maxFiles int, maxBytes int64) error {
+	if config.BlockRemoteCSSAndFonts {
+		logger.Log().Debugf("[html-check] skip testing remote CSS content (--block-remote-css-and-fonts)")
+		return nil
+	}
+
+	// seen only ever holds the stylesheets which are requested, so it is bounded by maxFiles
 	seen := make(map[string]struct{})
 	requested := 0
 	remaining := maxBytes
 	limited := false
+	ignored := 0
 
 	remoteCSS := doc.Find("link[rel=\"stylesheet\"]").Nodes
+
+linkLoop:
 	for _, link := range remoteCSS {
 		attributes := link.Attr
 		for _, a := range attributes {
 			if a.Key == "href" {
-				if config.BlockRemoteCSSAndFonts {
-					logger.Log().Debugf("[html-check] skip testing remote CSS content: %s (--block-remote-css-and-fonts)", a.Val)
-					return nil
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+
+				// once the budget is spent no further work or bookkeeping is done
+				if requested >= maxFiles || remaining <= 0 {
+					limited = true
+					break linkLoop
 				}
 
 				if !isValidURL(a.Val) {
-					// skip invalid URL
-					logger.Log().Warnf("[html-check] ignoring unsupported stylesheet URL: %s", a.Val)
+					// skip invalid URL, logged once in total below as the number is attacker controlled
+					ignored++
 					continue
 				}
 
@@ -185,15 +199,6 @@ func inlineRemoteCSSWithLimits(ctx context.Context, doc *goquery.Document, maxFi
 					continue
 				}
 				seen[a.Val] = struct{}{}
-
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-
-				if requested >= maxFiles || remaining <= 0 {
-					limited = true
-					continue
-				}
 				requested++
 
 				resp, err := downloadCSSToBytes(ctx, a.Val, remaining)
@@ -218,6 +223,10 @@ func inlineRemoteCSSWithLimits(ctx context.Context, doc *goquery.Document, maxFi
 				link.Parent.AppendChild(styleBlock)
 			}
 		}
+	}
+
+	if ignored > 0 {
+		logger.Log().Warnf("[html-check] ignored %d unsupported stylesheet URL(s)", ignored)
 	}
 
 	if limited {
