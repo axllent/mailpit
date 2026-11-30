@@ -2,6 +2,33 @@
 
 Notable changes to Mailpit will be documented in this file.
 
+## [v1.34.1]
+
+### Security
+- Stop remote stylesheet bookkeeping once the download budget is spent
+- Harden the message screenshot iframe
+
+### Feature
+- Display JSON-LD structured data in the message view
+
+### Chore
+- Update Go dependencies
+- Update node dependencies
+- Update Github Actions dependencies
+
+### API
+- Replace go-swagger with a generated OpenAPI 3.1 specification
+
+### Fix
+- Preserve html element attributes in message screenshots ([#777](https://github.com/axllent/mailpit/issues/777))
+- Match and send the parsed address when auto-relaying
+- Respect start & limit URL parameters when loading search results
+- Send the time zone when loading more search results in the sidebar ([#781](https://github.com/axllent/mailpit/issues/781))
+- Match and send the parsed address when auto-relaying
+- Limit the size, concurrency and memory use of HTML checks
+- Bound the link check result cache
+
+
 ## [v1.34.0]
 
 ### Chore
