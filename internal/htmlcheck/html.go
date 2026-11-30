@@ -2,24 +2,15 @@ package htmlcheck
 
 import (
 	"regexp"
-	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/axllent/mailpit/internal/tools"
 )
 
-// HTML tests
-func runHTMLTests(html string) ([]Warning, int, error) {
+// HTML tests, which only read the document
+func runHTMLTests(doc *goquery.Document, html string) ([]Warning, int, error) {
 	results := []Warning{}
 	totalTests := 0
-
-	reader := strings.NewReader(html)
-
-	// Load the HTML document
-	doc, err := goquery.NewDocumentFromReader(reader)
-	if err != nil {
-		return results, totalTests, err
-	}
 
 	// Almost all <script> is bad
 	scripts := len(doc.Find("script:not([type=\"application/ld+json\"]):not([type=\"application/json\"])").Nodes)

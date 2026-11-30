@@ -191,17 +191,32 @@ $nav-tab-check-width: 130px;
 
 .messageHeaders {
 	margin: 15px 0 0;
+	width: 100%;
 
 	th {
 		padding-right: 1.5rem;
 		font-weight: normal;
 		vertical-align: top;
-		min-width: 120px;
 	}
 
 	td {
 		vertical-align: top;
 	}
+
+	// a cell that is limited to the available width, instead of stretching the table (and the page)
+	td.fit-x {
+		max-width: 0;
+		width: 100%;
+	}
+
+	tr > th {
+		width: 100px;
+	}
+}
+
+// let a flex column shrink below its content width, so wide content scrolls inside it
+.min-w-0 {
+	min-width: 0;
 }
 
 #nav-html {
@@ -437,6 +452,16 @@ body.blur {
 	.hljs {
 		background: transparent;
 	}
+}
+
+// JSON-LD blocks: scroll in both directions within a capped height
+.structured-data-panel {
+	max-height: max(40vh, 20rem);
+	overflow: auto; // both ways, within the column
+}
+
+.structured-data-block {
+	overflow: visible;
 }
 
 code[class*="language-"],

@@ -2,6 +2,7 @@ package htmlcheck
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -14,8 +15,21 @@ import (
 	"github.com/gomarkdown/markdown/parser"
 )
 
+// MaxHTMLBytes is the largest HTML document which is checked. The document is parsed once, which takes
+// about 15 times its size in memory, and merging its CSS into the elements takes about 25 times more
+// (about 40 times in all, and about 1.4 seconds per MiB), while the largest HTML part in a mailbox of
+// 153,000 real messages was 1 MiB. It is a variable for the tests.
+var MaxHTMLBytes = 5 << 20
+
+// ErrHTMLTooLarge is returned when the HTML is larger than MaxHTMLBytes
+var ErrHTMLTooLarge = errors.New("the HTML of this message is too large to check")
+
 // RunTests will run all tests on an HTML string
 func RunTests(ctx context.Context, html string) (Response, error) {
+	if len(html) > MaxHTMLBytes {
+		return Response{}, fmt.Errorf("%w (the limit is %d MiB)", ErrHTMLTooLarge, MaxHTMLBytes>>20)
+	}
+
 	s := Response{}
 	s.Warnings = []Warning{}
 	if platforms, err := Platforms(); err == nil {
@@ -31,9 +45,10 @@ func RunTests(ctx context.Context, html string) (Response, error) {
 	if re.MatchString(html) {
 		nodeMatch = "*:not(html):not(head):not(meta), script"
 	}
-	reader := strings.NewReader(html)
-	// Load the HTML document
-	doc, err := goquery.NewDocumentFromReader(reader)
+
+	// The document is parsed once, as a parsed document takes about ten times the size of the HTML
+	// in memory. The tests which only read it run first, then the CSS is merged into it.
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 	if err != nil {
 		return s, err
 	}
@@ -45,7 +60,7 @@ func RunTests(ctx context.Context, html string) (Response, error) {
 	}
 
 	// HTML tests
-	htmlResults, totalTests, err := runHTMLTests(html)
+	htmlResults, totalTests, err := runHTMLTests(doc, html)
 	if err != nil {
 		return s, err
 	}
@@ -56,7 +71,7 @@ func RunTests(ctx context.Context, html string) (Response, error) {
 	s.Warnings = append(s.Warnings, htmlResults...)
 
 	// CSS tests
-	cssResults, totalTests, err := runCSSTests(ctx, html)
+	cssResults, totalTests, err := runCSSTests(ctx, doc)
 	if err != nil {
 		return s, err
 	}

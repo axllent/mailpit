@@ -3,6 +3,7 @@ package htmlcheck
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -304,7 +305,7 @@ func TestRunCSSTestsStillWorksWhenMergeSkipped(t *testing.T) {
 				t.Fatalf("test input has mergeWithinBudget = %v, want %v", got, tt.wantMerged)
 			}
 
-			results, _, err := runCSSTests(context.Background(), h)
+			results, _, err := runCSSTests(context.Background(), parseHTML(t, h))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -320,5 +321,49 @@ func TestRunCSSTestsStillWorksWhenMergeSkipped(t *testing.T) {
 				t.Error("@media in the style block was not detected")
 			}
 		})
+	}
+}
+
+// The HTML is refused when it is over the limit, before it is parsed.
+func TestRunTestsHTMLSizeLimit(t *testing.T) {
+	blockRemoteCSS(t)
+
+	orig := MaxHTMLBytes
+	t.Cleanup(func() { MaxHTMLBytes = orig })
+
+	doc := `<html><body><p style="display:flex">x</p></body></html>`
+
+	// control: exactly at the limit
+	MaxHTMLBytes = len(doc)
+	if _, err := RunTests(context.Background(), doc); err != nil {
+		t.Fatalf("at the limit: %v", err)
+	}
+
+	// exploit: one byte over
+	MaxHTMLBytes = len(doc) - 1
+	if _, err := RunTests(context.Background(), doc); !errors.Is(err, ErrHTMLTooLarge) {
+		t.Fatalf("over the limit: err = %v, want ErrHTMLTooLarge", err)
+	}
+}
+
+// A document with no CSS has nothing to merge, so it must give the same result as before
+// while a document with CSS is still merged.
+func TestRunTestsMergesOnlyWithCSS(t *testing.T) {
+	blockRemoteCSS(t)
+
+	withCSS, err := RunTests(context.Background(), `<html><head><style>p{display:flex}</style></head><body><p>x</p></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withCSS.Warnings) == 0 {
+		t.Fatal("CSS in a <style> element was not merged into the elements")
+	}
+
+	without, err := RunTests(context.Background(), `<html><body><p style="display:flex">x</p></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(without.Warnings) == 0 {
+		t.Fatal("inline styles were not tested")
 	}
 }

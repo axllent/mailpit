@@ -22,44 +22,31 @@ import (
 
 // Go cannot calculate any rendered CSS attributes, so we merge all styles
 // into the HTML and detect elements with styles containing the keywords.
-func runCSSTests(ctx context.Context, html string) ([]Warning, int, error) {
+// The document is changed in place, so it must not be used for anything which needs the original.
+func runCSSTests(ctx context.Context, doc *goquery.Document) ([]Warning, int, error) {
 	results := []Warning{}
 	totalTests := 0
 
-	inlined, err := inlineRemoteCSS(ctx, html)
-	if err != nil {
+	if err := inlineRemoteCSS(ctx, doc); err != nil {
 		// the request was cancelled (e.g. the client disconnected), so abort
 		if ctx.Err() != nil {
 			return results, totalTests, ctx.Err()
 		}
-		inlined = html
+		// otherwise the remote stylesheets are not tested
 	}
 
-	// parse the HTML once to collect the CSS code and estimate the cost of merging it
-	inlinedDoc, err := goquery.NewDocumentFromReader(strings.NewReader(inlined))
-	if err != nil {
-		return results, totalTests, err
-	}
+	cssCode := collectStyleCSS(doc)
 
-	cssCode := collectStyleCSS(inlinedDoc)
-
-	// merge all CSS inline, unless the document is so large that doing so would take
-	// an unreasonable amount of CPU
-	merged := inlined
-	if elements := len(inlinedDoc.Find("*").Nodes); mergeWithinBudget(elements, len(cssCode)) {
-		if m, err := mergeInlineCSS(inlined); err == nil {
-			merged = m
+	// merge all CSS inline, unless there is no CSS to merge or the document is so large
+	// that doing so would take an unreasonable amount of CPU
+	if cssCode == "" {
+		// nothing to merge
+	} else if elements := len(doc.Find("*").Nodes); mergeWithinBudget(elements, len(cssCode)) {
+		if err := mergeInlineCSS(doc); err != nil {
+			return results, totalTests, err
 		}
 	} else {
 		logger.Log().Warnf("[html-check] skipping merging of CSS into elements, the HTML is too large (%d elements, %d bytes of CSS)", elements, len(cssCode))
-	}
-
-	reader := strings.NewReader(merged)
-
-	// Load the HTML document
-	doc, err := goquery.NewDocumentFromReader(reader)
-	if err != nil {
-		return results, totalTests, err
 	}
 
 	inlineStyleResults := testInlineStyles(doc)
@@ -142,18 +129,17 @@ func collectStyleCSS(doc *goquery.Document) string {
 	return sb.String()
 }
 
-// MergeInlineCSS merges header CSS into element attributes
-func mergeInlineCSS(html string) (string, error) {
+// MergeInlineCSS merges header CSS into the element attributes of the document, in place.
+// The premailer also renders the document, which is of no use here and is discarded.
+func mergeInlineCSS(doc *goquery.Document) error {
 	options := premailer.NewOptions()
 	// options.RemoveClasses = true
 	// options.CssToAttributes = false
 	options.KeepBangImportant = true
-	pre, err := premailer.NewPremailerFromString(html, options)
-	if err != nil {
-		return "", err
-	}
 
-	return pre.Transform()
+	_, err := premailer.NewPremailer(doc, options).Transform()
+
+	return err
 }
 
 const (
@@ -168,37 +154,44 @@ const (
 // inserts new <style> blocks into the head, unless BlockRemoteCSSAndFonts is set.
 // The number of stylesheets requested and the total bytes downloaded are both bounded,
 // whichever limit is reached first stops any further downloads.
-func inlineRemoteCSS(ctx context.Context, h string) (string, error) {
-	return inlineRemoteCSSWithLimits(ctx, h, maxRemoteCSSFiles, maxRemoteCSSBytes)
+func inlineRemoteCSS(ctx context.Context, doc *goquery.Document) error {
+	return inlineRemoteCSSWithLimits(ctx, doc, maxRemoteCSSFiles, maxRemoteCSSBytes)
 }
 
-func inlineRemoteCSSWithLimits(ctx context.Context, h string, maxFiles int, maxBytes int64) (string, error) {
-	reader := strings.NewReader(h)
-
-	// Load the HTML document
-	doc, err := goquery.NewDocumentFromReader(reader)
-	if err != nil {
-		return h, err
+// inlineRemoteCSSWithLimits adds the stylesheets to the document, in place.
+func inlineRemoteCSSWithLimits(ctx context.Context, doc *goquery.Document, maxFiles int, maxBytes int64) error {
+	if config.BlockRemoteCSSAndFonts {
+		logger.Log().Debugf("[html-check] skip testing remote CSS content (--block-remote-css-and-fonts)")
+		return nil
 	}
 
+	// seen only ever holds the stylesheets which are requested, so it is bounded by maxFiles
 	seen := make(map[string]struct{})
 	requested := 0
 	remaining := maxBytes
 	limited := false
+	ignored := 0
 
 	remoteCSS := doc.Find("link[rel=\"stylesheet\"]").Nodes
+
+linkLoop:
 	for _, link := range remoteCSS {
 		attributes := link.Attr
 		for _, a := range attributes {
 			if a.Key == "href" {
-				if config.BlockRemoteCSSAndFonts {
-					logger.Log().Debugf("[html-check] skip testing remote CSS content: %s (--block-remote-css-and-fonts)", a.Val)
-					return h, nil
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+
+				// once the budget is spent no further work or bookkeeping is done
+				if requested >= maxFiles || remaining <= 0 {
+					limited = true
+					break linkLoop
 				}
 
 				if !isValidURL(a.Val) {
-					// skip invalid URL
-					logger.Log().Warnf("[html-check] ignoring unsupported stylesheet URL: %s", a.Val)
+					// skip invalid URL, logged once in total below as the number is attacker controlled
+					ignored++
 					continue
 				}
 
@@ -206,15 +199,6 @@ func inlineRemoteCSSWithLimits(ctx context.Context, h string, maxFiles int, maxB
 					continue
 				}
 				seen[a.Val] = struct{}{}
-
-				if err := ctx.Err(); err != nil {
-					return h, err
-				}
-
-				if requested >= maxFiles || remaining <= 0 {
-					limited = true
-					continue
-				}
 				requested++
 
 				resp, err := downloadCSSToBytes(ctx, a.Val, remaining)
@@ -241,17 +225,15 @@ func inlineRemoteCSSWithLimits(ctx context.Context, h string, maxFiles int, maxB
 		}
 	}
 
+	if ignored > 0 {
+		logger.Log().Warnf("[html-check] ignored %d unsupported stylesheet URL(s)", ignored)
+	}
+
 	if limited {
 		logger.Log().Warnf("[html-check] remote CSS limit reached (max %d files or %d bytes), skipping remaining stylesheets", maxFiles, maxBytes)
 	}
 
-	newDoc, err := doc.Html()
-	if err != nil {
-		logger.Log().Warnf("[html-check] failed to download %s", err.Error())
-		return h, err
-	}
-
-	return newDoc, nil
+	return nil
 }
 
 // DownloadCSSToBytes returns a []byte slice from a URL.

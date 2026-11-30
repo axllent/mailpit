@@ -3,6 +3,8 @@ package apiv1
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/axllent/mailpit/config"
@@ -12,28 +14,11 @@ import (
 	"github.com/axllent/mailpit/internal/rspamd"
 	"github.com/axllent/mailpit/internal/spamassassin"
 	"github.com/axllent/mailpit/internal/storage"
+	"github.com/axllent/mailpit/internal/tools"
 )
 
 // HTMLCheck returns a summary of the HTML client support
 func HTMLCheck(w http.ResponseWriter, r *http.Request) {
-	// swagger:route GET /api/v1/message/{ID}/html-check other HTMLCheckParams
-	//
-	// # HTML check
-	//
-	// Returns the summary of the message HTML checker.
-	//
-	// The ID can be set to `latest` to return the latest message.
-	//
-	//	Produces:
-	//	  - application/json
-	//
-	//	Schemes: http, https
-	//
-	//	Responses:
-	//	  200: HTMLCheckResponse
-	//    400: ErrorResponse
-	//    404: NotFoundResponse
-
 	id, ok := resolveMessageID(w, r, r.PathValue("id"))
 	if !ok {
 		return
@@ -60,8 +45,24 @@ func HTMLCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	checks, err := htmlcheck.RunTests(r.Context(), msg.HTML)
+	// refuse before waiting for a slot, as the checker parses the whole document several times
+	if len(msg.HTML) > htmlcheck.MaxHTMLBytes {
+		htmlCheckTooLarge(w)
+		return
+	}
+
+	release, err := tools.AcquireHTMLSlot(r.Context())
 	if err != nil {
+		// the client has gone, so there is nobody to send anything to
+		return
+	}
+	checks, err := htmlcheck.RunTests(r.Context(), msg.HTML)
+	release()
+	if err != nil {
+		if errors.Is(err, htmlcheck.ErrHTMLTooLarge) {
+			htmlCheckTooLarge(w)
+			return
+		}
 		httpError(w, err.Error())
 		return
 	}
@@ -72,26 +73,15 @@ func HTMLCheck(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// htmlCheckTooLarge responds that the HTML is too large to be checked
+func htmlCheckTooLarge(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusRequestEntityTooLarge)
+	_, _ = fmt.Fprintf(w, "The HTML of this message is too large to check (the limit is %d MiB)", htmlcheck.MaxHTMLBytes>>20)
+}
+
 // LinkCheck returns a summary of links in the email
 func LinkCheck(w http.ResponseWriter, r *http.Request) {
-	// swagger:route GET /api/v1/message/{ID}/link-check other LinkCheckParams
-	//
-	// # Link check
-	//
-	// Returns the summary of the message Link checker.
-	//
-	// The ID can be set to `latest` to return the latest message.
-	//
-	//	Produces:
-	//	  - application/json
-	//
-	//	Schemes: http, https
-	//
-	//	Responses:
-	//	  200: LinkCheckResponse
-	//    400: ErrorResponse
-	//    404: NotFoundResponse
-
 	if config.DemoMode {
 		httpError(w, "this functionality has been disabled for demonstration purposes")
 		return
@@ -125,24 +115,6 @@ func LinkCheck(w http.ResponseWriter, r *http.Request) {
 
 // SpamAssassinCheck returns a summary of SpamAssassin results (if enabled)
 func SpamAssassinCheck(w http.ResponseWriter, r *http.Request) {
-	// swagger:route GET /api/v1/message/{ID}/sa-check other SpamAssassinCheckParams
-	//
-	// # SpamAssassin check
-	//
-	// Returns the SpamAssassin summary (if enabled) of the message.
-	//
-	// The ID can be set to `latest` to return the latest message.
-	//
-	//	Produces:
-	//	  - application/json
-	//
-	//	Schemes: http, https
-	//
-	//	Responses:
-	//	  200: SpamAssassinResponse
-	//    400: ErrorResponse
-	//    404: NotFoundResponse
-
 	id, ok := resolveMessageID(w, r, r.PathValue("id"))
 	if !ok {
 		return
@@ -176,24 +148,6 @@ func SpamAssassinCheck(w http.ResponseWriter, r *http.Request) {
 
 // RspamdCheck returns a summary of Rspamd results (if enabled)
 func RspamdCheck(w http.ResponseWriter, r *http.Request) {
-	// swagger:route GET /api/v1/message/{ID}/rspamd-check other RspamdCheckParams
-	//
-	// # Rspamd check
-	//
-	// Returns the Rspamd summary (if enabled) of the message.
-	//
-	// The ID can be set to `latest` to return the latest message.
-	//
-	//	Produces:
-	//	  - application/json
-	//
-	//	Schemes: http, https
-	//
-	//	Responses:
-	//	  200: RspamdResponse
-	//    400: ErrorResponse
-	//    404: NotFoundResponse
-
 	id, ok := resolveMessageID(w, r, r.PathValue("id"))
 	if !ok {
 		return

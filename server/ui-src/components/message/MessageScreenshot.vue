@@ -38,8 +38,9 @@ export default {
 			// remove base tag, if set
 			let h = this.message.HTML.replace(/<base .*>/im, "");
 
-			// Outlook hacks - else screenshot returns blank image
-			h = h.replace(/<html [^>]+>/gim, "<html>"); // remove html attributes
+			// Outlook hacks - else screenshot returns blank image.
+			// Outlook's xmlns:* attributes on the html element are removed by DOMPurify below, so its other
+			// attributes such as style (root font-size, used by rem units) and lang are kept.
 			h = h.replace(/<o:p><\/o:p>/gm, ""); // remove empty `<o:p></o:p>` tags
 			h = h.replace(/<o:/gm, "<"); // replace `<o:p>` tags with `<p>`
 			h = h.replace(/<\/o:/gm, "</"); // replace `</o:p>` tags with `</p>`
@@ -67,7 +68,7 @@ export default {
 					"xml:lang",
 					"background", // needed for background= URL replacement below
 				],
-				FORBID_TAGS: ["script", "noscript"],
+				FORBID_TAGS: ["script", "noscript", "form"],
 			});
 
 			// create temporary document to manipulate
@@ -75,6 +76,13 @@ export default {
 			doc.open();
 			doc.writeln(h);
 			doc.close();
+
+			// remove <meta http-equiv="refresh">, which would navigate the screenshot iframe
+			for (const m of doc.querySelectorAll("meta[http-equiv]")) {
+				if ((m.getAttribute("http-equiv") || "").trim().toLowerCase() === "refresh") {
+					m.remove();
+				}
+			}
 
 			// replace any url(...) links in <style> blocks
 			const styles = doc.getElementsByTagName("style");
@@ -148,13 +156,21 @@ export default {
 
 			const i = document.getElementById("screenshot-html");
 
+			// Body padding added below (left and right), so the content keeps the intended viewport width.
+			// The phone & tablet previews already include this padding in their width.
+			const padding = 8;
+			const rv = document.getElementById("responsive-view");
+			if (!rv || !(rv.classList.contains("phone") || rv.classList.contains("tablet"))) {
+				width += padding * 2;
+			}
+
 			// set the iframe width
 			i.style.width = width + "px";
 
 			const body = i.contentWindow.document.querySelector("body");
 
 			// Add body padding to prevent content touching edge of screenshot.
-			body.style.padding = "20px";
+			body.style.padding = padding + "px";
 
 			// take screenshot of iframe
 			domToPng(body, {
@@ -183,6 +199,7 @@ export default {
 		v-if="html"
 		id="screenshot-html"
 		:srcdoc="html"
+		sandbox="allow-same-origin"
 		frameborder="0"
 		style="position: absolute; margin-left: -100000px"
 		@load="doScreenshot"
