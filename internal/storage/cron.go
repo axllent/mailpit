@@ -69,6 +69,18 @@ func maxAgeCutoff(now time.Time, hours int) (ts int64, ok bool) {
 	return now.Add(-time.Duration(hours) * time.Hour).UnixMilli(), true
 }
 
+const prunePassLimit = 5000
+
+// pruneBatchSize is how many messages one prune transaction deletes. The database has a single
+// connection, and every other query waits while a transaction holds it, so a pass commits in
+// batches to let them run in between. It is a variable for the tests.
+var pruneBatchSize = 250
+
+type pruneCandidate struct {
+	id   string
+	size uint64
+}
+
 func pruneMessages() {
 	if config.MaxMessages < 1 && config.MaxAgeInHours == 0 {
 		return
@@ -76,39 +88,45 @@ func pruneMessages() {
 
 	start := time.Now()
 
-	ids := []string{}
-	idsSeen := make(map[string]bool)
-	var prunedSize uint64
-	var size float64 // use float64 for rqlite compatibility
+	candidates := []pruneCandidate{}
+	seen := make(map[string]bool)
+
+	addCandidates := func(q *sqlf.Stmt) error {
+		return q.QueryAndClose(context.TODO(), db, func(row *sql.Rows) {
+			var id string
+			var size float64 // use float64 for rqlite compatibility
+
+			if err := row.Scan(&id, &size); err != nil {
+				logger.Log().Errorf("[db] %s", err.Error())
+				return
+			}
+
+			if seen[id] {
+				return
+			}
+
+			seen[id] = true
+			candidates = append(candidates, pruneCandidate{id: id, size: uint64(size)})
+		})
+	}
 
 	// prune using `--max` if set
-	if config.MaxMessages > 0 && CountTotal() > uint64(config.MaxMessages) {
-		offset := config.MaxMessages
+	if config.MaxMessages > 0 {
+		keep := uint64(config.MaxMessages)
 		if config.DemoMode {
-			offset = 500
+			keep = 500
 		}
-		q := sqlf.Select("ID, Size").
-			From(tenant("mailbox")).
-			OrderBy("Created DESC").
-			Limit(5000).
-			Offset(offset)
 
-		if err := q.QueryAndClose(
-			context.TODO(), db, func(row *sql.Rows) {
-				var id string
+		if total := CountTotal(); total > uint64(config.MaxMessages) && total > keep {
+			q := sqlf.Select("ID, Size").
+				From(tenant("mailbox")).
+				OrderBy("Created ASC").
+				Limit(min(total-keep, prunePassLimit))
 
-				if err := row.Scan(&id, &size); err != nil {
-					logger.Log().Errorf("[db] %s", err.Error())
-					return
-				}
-				ids = append(ids, id)
-				idsSeen[id] = true
-				prunedSize = prunedSize + uint64(size)
-
-			},
-		); err != nil {
-			logger.Log().Errorf("[db] %s", err.Error())
-			return
+			if err := addCandidates(q); err != nil {
+				logger.Log().Errorf("[db] %s", err.Error())
+				return
+			}
 		}
 	}
 
@@ -121,59 +139,38 @@ func pruneMessages() {
 		q := sqlf.Select("ID, Size").
 			From(tenant("mailbox")).
 			Where("Created < ?", ts).
-			Limit(5000)
+			Limit(prunePassLimit)
 
-		if err := q.QueryAndClose(context.TODO(), db, func(row *sql.Rows) {
-			var id string
-
-			if err := row.Scan(&id, &size); err != nil {
-				logger.Log().Errorf("[db] %s", err.Error())
-				return
-			}
-
-			if _, exists := idsSeen[id]; !exists {
-				ids = append(ids, id)
-				idsSeen[id] = true
-				prunedSize = prunedSize + uint64(size)
-			}
-
-		}); err != nil {
+		if err := addCandidates(q); err != nil {
 			logger.Log().Errorf("[db] %s", err.Error())
 			return
 		}
 	}
 
-	if len(ids) == 0 {
-		return
-	}
+	deleted := 0
+	var prunedSize uint64
 
-	tx, err := db.BeginTx(context.Background(), nil)
-	if err != nil {
-		logger.Log().Errorf("[db] %s", err.Error())
-		return
-	}
-
-	// roll back if it fails
-	defer func() { _ = tx.Rollback() }()
-
-	// the IDs are deleted in parts, as a statement can only have so many placeholders
-	for _, chunk := range chunkBy(ids, maxSQLVariables) {
-		args := idArgs(chunk)
-
-		for _, table := range []string{"mailbox_data", "message_tags", "mailbox"} {
-			if _, err = tx.Exec(`DELETE FROM `+tenant(table)+` WHERE ID IN `+inPlaceholders(len(chunk)), args...); err != nil { // #nosec
-				logger.Log().Errorf("[db] %s", err.Error())
-				return
-			}
+	for _, batch := range chunkBy(candidates, pruneBatchSize) {
+		ids := make([]string, len(batch))
+		for i, c := range batch {
+			ids[i] = c.id
 		}
+
+		if err := deletePrunedMessages(ids); err != nil {
+			logger.Log().Errorf("[db] %s", err.Error())
+			break
+		}
+
+		for _, c := range batch {
+			invalidateEnvelopeCache(c.id)
+			prunedSize += c.size
+		}
+
+		deleted += len(batch)
 	}
 
-	if err = tx.Commit(); err != nil {
-		logger.Log().Errorf("[db] %s", err.Error())
-	} else {
-		for _, id := range ids {
-			invalidateEnvelopeCache(id)
-		}
+	if deleted == 0 {
+		return
 	}
 
 	if err := pruneUnusedTags(); err != nil {
@@ -184,15 +181,38 @@ func pruneMessages() {
 	dbLastAction.touch()
 
 	elapsed := time.Since(start)
-	logger.Log().Debugf("[db] auto-pruned %d messages in %s", len(ids), elapsed)
+	logger.Log().Debugf("[db] auto-pruned %d messages in %s", deleted, elapsed)
 
-	logMessagesDeleted(len(ids))
+	logMessagesDeleted(deleted)
 
 	if config.DemoMode {
 		vacuumDb()
 	}
 
 	websockets.Broadcast("prune", nil)
+}
+
+func deletePrunedMessages(ids []string) error {
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+
+	// roll back if it fails
+	defer func() { _ = tx.Rollback() }()
+
+	// the IDs are deleted in parts, as a statement can only have so many placeholders
+	for _, chunk := range chunkBy(ids, maxSQLVariables) {
+		args := idArgs(chunk)
+
+		for _, table := range []string{"mailbox_data", "message_tags", "mailbox"} {
+			if _, err := tx.Exec(`DELETE FROM `+tenant(table)+` WHERE ID IN `+inPlaceholders(len(chunk)), args...); err != nil { // #nosec
+				return err
+			}
+		}
+	}
+
+	return tx.Commit()
 }
 
 // Vacuum the database to reclaim space from deleted messages
