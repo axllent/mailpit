@@ -50,7 +50,7 @@ export default {
 				params.start = pagination.start;
 			}
 
-			this.get(this.apiURI, params, (response) => {
+			const updateMessages = (response) => {
 				mailbox.total = response.data.total; // all messages
 				mailbox.unread = response.data.unread; // all unread messages
 				mailbox.tags = response.data.tags; // all tags
@@ -90,6 +90,13 @@ export default {
 
 				window.scrollInPlace = false;
 
+				if (typeof onComplete === "function") {
+					onComplete();
+				}
+			};
+
+			this.get(this.apiURI, params, updateMessages, (err) => {
+				this.handleError(err);
 				if (typeof onComplete === "function") {
 					onComplete();
 				}
