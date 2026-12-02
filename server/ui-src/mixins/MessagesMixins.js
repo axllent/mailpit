@@ -62,7 +62,7 @@ export default {
 
 				if (response.data.count === 0 && response.data.start > 0) {
 					pagination.start = 0;
-					return this.loadMessages();
+					return this.loadMessages(onComplete);
 				}
 
 				if (mailbox.lastMessage) {

@@ -77,3 +77,96 @@ test("new messages refresh search results after a failed refresh", async () => {
 	assert.equal(requests.length, 2);
 	assert.deepEqual(mailbox.messages, [newMessage, previousMessage]);
 });
+
+function searchPage(start, messages, count = messages.length) {
+	return {
+		count,
+		start,
+		total: count,
+		unread: 0,
+		tags: [],
+		messages,
+		messages_count: count,
+		messages_unread: 0,
+	};
+}
+
+// Page 1 schedules a refresh, then the user moves to a later page before the debounce fires.
+async function refreshFromLaterPage(responses) {
+	const mailbox = { autoPaginating: true, messages: [{ ID: "old" }] };
+	const pagination = { start: 0, limit: 50 };
+	const requests = [];
+	const timers = [];
+	const commonMethods = await loadMethods(
+		"../mixins/CommonMixins.js",
+		{
+			axios: {
+				get: (url, config) => {
+					requests.push({ url, params: { ...config.params } });
+					return Promise.resolve({ data: responses[requests.length - 1] });
+				},
+			},
+			"color-hash": class {},
+		},
+		{},
+	);
+	const messageMethods = await loadMethods(
+		"../mixins/MessagesMixins.js",
+		{ "../stores/mailbox.js": { mailbox }, "../stores/pagination.js": { pagination } },
+		{ window: {}, document: { getElementById: () => null } },
+	);
+	const searchMethods = await loadMethods(
+		"./SearchView.vue",
+		{ "../stores/pagination": { pagination } },
+		{ setTimeout: (callback) => timers.push(callback) },
+	);
+	const search = {
+		...commonMethods,
+		...messageMethods,
+		...searchMethods,
+		apiURI: "/api/v1/search?query=subject%3Atest",
+		loading: 0,
+		newMessageTimer: null,
+		newMessagesPending: false,
+		handleError: () => {},
+	};
+
+	search.handleWSNew();
+	assert.equal(timers.length, 1);
+	pagination.start = 50;
+	timers.shift()();
+	await new Promise(setImmediate);
+	return { search, mailbox, pagination, requests, timers };
+}
+
+test("an empty later page releases the search debounce for the next event", async () => {
+	const kept = { ID: "page1" };
+	const { search, mailbox, pagination, requests, timers } = await refreshFromLaterPage([
+		searchPage(50, [], 0),
+		searchPage(0, [kept]),
+	]);
+
+	assert.equal(requests.length, 2);
+	assert.equal(requests[0].params.start, 50);
+	assert.equal(requests[1].params.start, undefined);
+	assert.equal(pagination.start, 0);
+	assert.deepEqual(mailbox.messages, [kept]);
+	assert.equal(search.newMessageTimer, null);
+
+	search.handleWSNew();
+	assert.equal(timers.length, 1, "the next new-message event schedules another refresh");
+});
+
+test("a non-empty later page does not retry and still releases the search debounce", async () => {
+	const kept = { ID: "page2" };
+	const { search, mailbox, pagination, requests, timers } = await refreshFromLaterPage([searchPage(50, [kept])]);
+
+	assert.equal(requests.length, 1);
+	assert.equal(requests[0].params.start, 50);
+	assert.equal(pagination.start, 50);
+	assert.deepEqual(mailbox.messages, [kept]);
+	assert.equal(search.newMessageTimer, null);
+
+	search.handleWSNew();
+	assert.equal(timers.length, 0, "a later page does not schedule a live refresh");
+});
