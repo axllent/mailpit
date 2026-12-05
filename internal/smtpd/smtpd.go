@@ -23,6 +23,8 @@
 //   - The Received header is only made for a message which is passed on, and its date has no padded day.
 //   - The "with" clause of the Received header is SMTP, ESMTP, ESMTPS, ESMTPA or ESMTPSA as per RFC 3848, rather
 //     than always SMTP, so a message records whether it arrived over TLS and from an authenticated client (#785).
+//   - TLS session tickets are not sent unless --smtp-tls-session-tickets is set, as some clients (Microsoft's outbound
+//     mail servers) abort a TLS 1.3 handshake when the ticket comes with the server's Finished message (#785).
 //
 // Limits and robustness
 //   - A command line is at most 2048 bytes (GHSA-w878-pj84-3j5v).
