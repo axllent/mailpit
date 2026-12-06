@@ -192,3 +192,36 @@ func TestViewHTMLTooLarge(t *testing.T) {
 		t.Errorf("the message is changed: %v", err)
 	}
 }
+
+// The HTML of an email is a document of this origin, so it must not be able to submit a form (to the release
+// endpoint, for example). The control is the text view and the rest of the policy, which are as they were.
+func TestViewHTMLRefusesForms(t *testing.T) {
+	initTestDB(t)
+	id := storeHTMLEmail(t, `<html><body><form method="post" action="/api/v1/message/latest/release"><button>Go</button></form></body></html>`)
+
+	for _, query := range []string{"", "?embed=1"} {
+		req := httptest.NewRequest(http.MethodGet, "/view/"+id+".html"+query, nil)
+		rr := httptest.NewRecorder()
+		rr.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'nonce-x'; form-action *; base-uri 'self';")
+		GetMessageHTML(rr, req)
+
+		csp := rr.Header().Get("Content-Security-Policy")
+		if rr.Code != http.StatusOK || !strings.Contains(csp, "form-action 'none'") || strings.Contains(csp, "form-action *") ||
+			!strings.Contains(csp, "script-src 'nonce-x'") || !strings.Contains(csp, "base-uri 'self'") {
+			t.Errorf("%q: status %d, CSP %q", query, rr.Code, csp)
+		}
+	}
+
+	// with no policy set, it is still refused
+	if csp := viewHTML(context.Background(), id, "").Header().Get("Content-Security-Policy"); csp != "form-action 'none'" {
+		t.Errorf("CSP %q", csp)
+	}
+
+	// control: the text view is not given the policy
+	req := httptest.NewRequest(http.MethodGet, "/view/"+id+".txt", nil)
+	rr := httptest.NewRecorder()
+	GetMessageText(rr, req)
+	if rr.Header().Get("Content-Security-Policy") != "" {
+		t.Errorf("text view CSP %q", rr.Header().Get("Content-Security-Policy"))
+	}
+}
