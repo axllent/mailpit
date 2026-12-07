@@ -14,6 +14,7 @@ import (
 	"net"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,180 @@ func TestCmdMAILAfterRCPT(t *testing.T) {
 	_ = conn.Close()
 }
 
+// A second MAIL while a transaction is open must be refused, and must leave the open transaction (and its
+// sender) as it was, whether or not a recipient has been accepted yet (issue #787).
+func TestCmdMAILNested(t *testing.T) {
+	type delivery struct {
+		from string
+		to   []string
+	}
+
+	tests := []struct {
+		name     string
+		server   func(h func(net.Addr, string, []string, []byte) error) *Server
+		commands [][2]string // command, expected code
+		want     delivery    // the last message delivered
+	}{
+		{
+			name:   "second MAIL before RCPT is refused",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server { return &Server{Handler: h} },
+			commands: [][2]string{
+				{"MAIL FROM:<a@example.com>", "250"},
+				{"MAIL FROM:<c@example.com>", "503"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "a@example.com", to: []string{"b@example.com"}},
+		},
+		{
+			name:   "refused second MAIL does not depend on its arguments",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server { return &Server{Handler: h} },
+			commands: [][2]string{
+				{"MAIL FROM:<a@example.com>", "250"},
+				{"MAIL FROM:<not-an-address>", "503"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "a@example.com", to: []string{"b@example.com"}},
+		},
+		{
+			name:   "null reverse-path is an open transaction",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server { return &Server{Handler: h} },
+			commands: [][2]string{
+				{"MAIL FROM:<>", "250"},
+				{"MAIL FROM:<c@example.com>", "503"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "", to: []string{"b@example.com"}},
+		},
+		{
+			name: "second MAIL after a refused RCPT is refused",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server {
+				return &Server{Handler: h, HandlerRcpt: func(_ net.Addr, _ string, to string) bool { return to == "b@example.com" }}
+			},
+			commands: [][2]string{
+				{"MAIL FROM:<a@example.com>", "250"},
+				{"RCPT TO:<rejected@example.com>", "550"},
+				{"MAIL FROM:<c@example.com>", "503"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "a@example.com", to: []string{"b@example.com"}},
+		},
+		{
+			name: "second MAIL after an ignored rejected RCPT is refused",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server {
+				return &Server{
+					Handler:                  h,
+					HandlerRcpt:              func(_ net.Addr, _ string, to string) bool { return to == "b@example.com" },
+					IgnoreRejectedRecipients: true,
+				}
+			},
+			commands: [][2]string{
+				{"MAIL FROM:<a@example.com>", "250"},
+				{"RCPT TO:<rejected@example.com>", "250"},
+				{"MAIL FROM:<c@example.com>", "503"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "a@example.com", to: []string{"b@example.com"}},
+		},
+		{
+			// control: same shape, but the transaction is ended with RSET, so the second MAIL is a new transaction
+			name:   "MAIL after RSET starts a new transaction",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server { return &Server{Handler: h} },
+			commands: [][2]string{
+				{"MAIL FROM:<a@example.com>", "250"},
+				{"RSET", "250"},
+				{"MAIL FROM:<c@example.com>", "250"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "c@example.com", to: []string{"b@example.com"}},
+		},
+		{
+			// control: a new EHLO also ends the transaction
+			name:   "MAIL after EHLO starts a new transaction",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server { return &Server{Handler: h} },
+			commands: [][2]string{
+				{"MAIL FROM:<a@example.com>", "250"},
+				{"EHLO host.example.com", "250"},
+				{"MAIL FROM:<c@example.com>", "250"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "c@example.com", to: []string{"b@example.com"}},
+		},
+		{
+			// control: a refused first MAIL leaves no transaction, so the next MAIL is accepted and RCPT is not
+			name:   "refused first MAIL opens no transaction",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server { return &Server{Handler: h} },
+			commands: [][2]string{
+				{"MAIL FROM:<not-an-address>", "553"},
+				{"RCPT TO:<b@example.com>", "503"},
+				{"MAIL FROM:<c@example.com>", "250"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "c@example.com", to: []string{"b@example.com"}},
+		},
+		{
+			// control: a completed DATA ends the transaction, so the next MAIL is accepted
+			name:   "MAIL after DATA starts a new transaction",
+			server: func(h func(net.Addr, string, []string, []byte) error) *Server { return &Server{Handler: h} },
+			commands: [][2]string{
+				{"MAIL FROM:<x@example.com>", "250"},
+				{"RCPT TO:<y@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+				{"MAIL FROM:<c@example.com>", "250"},
+				{"RCPT TO:<b@example.com>", "250"},
+				{"DATA", "354"},
+				{"Test message.\r\n.", "250"},
+			},
+			want: delivery{from: "c@example.com", to: []string{"b@example.com"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []delivery
+			h := func(_ net.Addr, from string, to []string, _ []byte) error {
+				got = append(got, delivery{from: from, to: append([]string(nil), to...)})
+				return nil
+			}
+
+			conn := newConn(t, tt.server(h))
+			// if the session gets out of step (a DATA which is refused makes the message lines commands), a read
+			// would otherwise wait for ever
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			cmdCode(t, conn, "EHLO host.example.com", "250")
+			for _, c := range tt.commands {
+				cmdCode(t, conn, c[0], c[1])
+			}
+			cmdCode(t, conn, "QUIT", "221")
+			_ = conn.Close()
+
+			if len(got) == 0 {
+				t.Fatalf("no message was delivered")
+			}
+			last := got[len(got)-1]
+			if last.from != tt.want.from || !slices.Equal(last.to, tt.want.to) {
+				t.Errorf("delivered from %q to %v, want from %q to %v", last.from, last.to, tt.want.from, tt.want.to)
+			}
+		})
+	}
+}
+
 func TestCmdRSET(t *testing.T) {
 	conn := newConn(t, &Server{})
 	cmdCode(t, conn, "EHLO host.example.com", "250")
@@ -182,79 +357,86 @@ func TestCmdRSET(t *testing.T) {
 	_ = conn.Close()
 }
 
+// mailCmd sends RSET and then a MAIL command, so that each MAIL starts with no transaction open (a MAIL while one
+// is open is refused, see TestCmdMAILNested) and tests the command itself.
+func mailCmd(t *testing.T, conn net.Conn, cmd string, code string) string {
+	cmdCode(t, conn, "RSET", "250")
+	return cmdCode(t, conn, cmd, code)
+}
+
 func TestCmdMAIL(t *testing.T) {
 	conn := newConn(t, &Server{})
 	cmdCode(t, conn, "EHLO host.example.com", "250")
 
 	// MAIL with no FROM arg should return 501 syntax error
-	cmdCode(t, conn, "MAIL", "501")
+	mailCmd(t, conn, "MAIL", "501")
 	// // MAIL with empty FROM arg should return 501 syntax error
-	cmdCode(t, conn, "MAIL FROM:", "501")
-	cmdCode(t, conn, "MAIL FROM: ", "501")
-	cmdCode(t, conn, "MAIL FROM:  ", "501")
+	mailCmd(t, conn, "MAIL FROM:", "501")
+	mailCmd(t, conn, "MAIL FROM: ", "501")
+	mailCmd(t, conn, "MAIL FROM:  ", "501")
 	// MAIL with DSN-style FROM arg should return 250 Ok
-	cmdCode(t, conn, "MAIL FROM:<>", "250")
+	mailCmd(t, conn, "MAIL FROM:<>", "250")
 	// MAIL with valid FROM arg should return 250 Ok
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com>", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com>", "250")
 
 	// MAIL with seemingly valid but noncompliant FROM arg (single space after the colon) should be tolerated and should return 250 Ok
-	cmdCode(t, conn, "MAIL FROM: <sender@example.com>", "250")
+	mailCmd(t, conn, "MAIL FROM: <sender@example.com>", "250")
 	// MAIL with seemingly valid but noncompliant FROM arg (double space after the colon) should return 501 syntax error
-	cmdCode(t, conn, "MAIL FROM:  <sender@example.com>", "501")
+	mailCmd(t, conn, "MAIL FROM:  <sender@example.com>", "501")
 
 	// test invalid addresses & header injection
-	cmdCode(t, conn, "MAIL FROM: <sendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersender@exampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexample.com>", "500") // too long
-	cmdCode(t, conn, "MAIL FROM:<sender\rexample.com>", "553")
-	cmdCode(t, conn, "MAIL FROM: <sender\rexample.com>", "553")
-	cmdCode(t, conn, "MAIL FROM:  <sender\rexample.com>", "501")
-	cmdCode(t, conn, "MAIL FROM:<senderexample.com>", "553")
-	cmdCode(t, conn, "MAIL FROM: <sender@@example.com>", "553")
-	cmdCode(t, conn, "MAIL FROM: <sender@test@example.com>", "553")
-	cmdCode(t, conn, "MAIL FROM: <senderexample.com>", "553")
-	cmdCode(t, conn, "MAIL FROM:  <senderexample.com>", "501")
-	cmdCode(t, conn, "MAIL FROM: < sender@example.com >", "553")
-	cmdCode(t, conn, "MAIL FROM: < sender@example.com>", "553")
-	cmdCode(t, conn, "MAIL FROM: <sender@example.com >", "553")
+	mailCmd(t, conn, "MAIL FROM: <sendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersendersender@exampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexampleexample.com>", "500") // too long
+	mailCmd(t, conn, "MAIL FROM:<sender\rexample.com>", "553")
+	mailCmd(t, conn, "MAIL FROM: <sender\rexample.com>", "553")
+	mailCmd(t, conn, "MAIL FROM:  <sender\rexample.com>", "501")
+	mailCmd(t, conn, "MAIL FROM:<senderexample.com>", "553")
+	mailCmd(t, conn, "MAIL FROM: <sender@@example.com>", "553")
+	mailCmd(t, conn, "MAIL FROM: <sender@test@example.com>", "553")
+	mailCmd(t, conn, "MAIL FROM: <senderexample.com>", "553")
+	mailCmd(t, conn, "MAIL FROM:  <senderexample.com>", "501")
+	mailCmd(t, conn, "MAIL FROM: < sender@example.com >", "553")
+	mailCmd(t, conn, "MAIL FROM: < sender@example.com>", "553")
+	mailCmd(t, conn, "MAIL FROM: <sender@example.com >", "553")
 
 	// RFC 5321 §4.1.2: quoted local-parts may contain SP and other qtextSMTP chars (issue #731)
-	cmdCode(t, conn, `MAIL FROM:<"odd user"@example.com>`, "250")
-	cmdCode(t, conn, `MAIL FROM:<"odd"@example.com>`, "250")
-	cmdCode(t, conn, `MAIL FROM:<"a@b"@example.com>`, "250")
-	cmdCode(t, conn, `MAIL FROM:<"odd\user"@example.com>`, "250")
+	mailCmd(t, conn, `MAIL FROM:<"odd user"@example.com>`, "250")
+	mailCmd(t, conn, `MAIL FROM:<"odd"@example.com>`, "250")
+	mailCmd(t, conn, `MAIL FROM:<"a@b"@example.com>`, "250")
+	mailCmd(t, conn, `MAIL FROM:<"odd\user"@example.com>`, "250")
 	// but CR and NUL are still rejected inside a quoted-string (GHSA-54wq-72mp-cq7c)
-	cmdCode(t, conn, "MAIL FROM:<\"odd\ruser\"@example.com>", "553")
-	cmdCode(t, conn, "MAIL FROM:<\"odd\x00user\"@example.com>", "553")
+	mailCmd(t, conn, "MAIL FROM:<\"odd\ruser\"@example.com>", "553")
+	mailCmd(t, conn, "MAIL FROM:<\"odd\x00user\"@example.com>", "553")
 
 	// MAIL with valid SIZE parameter should return 250 Ok
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE=1000", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE=1000", "250")
 
 	// MAIL with bad size parameter should return 501 syntax error
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE=", "501")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE= ", "501")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE=foo", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE=", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE= ", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE=foo", "501")
 
 	// MAIL with BODY and SIZE parameters (space-separated per RFC 5321)
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> BODY=8BITMIME", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> BODY=8BITMIME SIZE=1000", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE=1000 BODY=8BITMIME", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> BODY=8BITMIME SIZE=foo", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> BODY=8BITMIME", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> BODY=8BITMIME SIZE=1000", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE=1000 BODY=8BITMIME", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> BODY=8BITMIME SIZE=foo", "501")
 
 	// MAIL with valid AUTH parameter should return 250 Ok
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=<>", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=username", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=user@example.com", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=user+2Bname", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE=1000 AUTH=username", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=username SIZE=1000", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> BODY=8BITMIME SIZE=1000 AUTH=username", "250")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=username BODY=8BITMIME SIZE=1000", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=<>", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=username", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=user@example.com", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=user+2Bname", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE=1000 AUTH=username", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=username SIZE=1000", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> BODY=8BITMIME SIZE=1000 AUTH=username", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=username BODY=8BITMIME SIZE=1000", "250")
 
 	// MAIL with invalid AUTH parameter must return 501 syntax error
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=", "501")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH= ", "501")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=user+ZZ", "501")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=user=name", "501")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> AUTH=user+", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH= ", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=user+ZZ", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=user=name", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> AUTH=user+", "501")
 
 	cmdCode(t, conn, "QUIT", "221")
 	_ = conn.Close()
@@ -266,24 +448,24 @@ func TestCmdMAILMaxSize(t *testing.T) {
 	cmdCode(t, conn, "EHLO host.example.com", "250")
 
 	// MAIL with no size parameter should return 250 Ok
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com>", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com>", "250")
 
 	// MAIL with bad size parameter should return 501 syntax error
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE=", "501")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE= ", "501")
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE=foo", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE=", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE= ", "501")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE=foo", "501")
 
 	// MAIL with size parameter zero should return 250 Ok
-	cmdCode(t, conn, "MAIL FROM:<sender@example.com> SIZE=0", "250")
+	mailCmd(t, conn, "MAIL FROM:<sender@example.com> SIZE=0", "250")
 
 	// MAIL below the maximum size should return 250 Ok
-	cmdCode(t, conn, fmt.Sprintf("MAIL FROM:<sender@example.com> SIZE=%d", maxSize-1), "250")
+	mailCmd(t, conn, fmt.Sprintf("MAIL FROM:<sender@example.com> SIZE=%d", maxSize-1), "250")
 
 	// MAIL matching the maximum size should return 250 Ok
-	cmdCode(t, conn, fmt.Sprintf("MAIL FROM:<sender@example.com> SIZE=%d", maxSize), "250")
+	mailCmd(t, conn, fmt.Sprintf("MAIL FROM:<sender@example.com> SIZE=%d", maxSize), "250")
 
 	// MAIL above the maximum size should return a maximum size exceeded error.
-	cmdCode(t, conn, fmt.Sprintf("MAIL FROM:<sender@example.com> SIZE=%d", maxSize+1), "552")
+	mailCmd(t, conn, fmt.Sprintf("MAIL FROM:<sender@example.com> SIZE=%d", maxSize+1), "552")
 
 	// Clients should send either RSET or QUIT after receiving 552 (RFC 1870 section 6.2).
 	cmdCode(t, conn, "QUIT", "221")

@@ -34,8 +34,10 @@ func (r *senderRecorder) get() []string {
 	return append([]string(nil), r.senders...)
 }
 
-// A MAIL command which is refused ends the transaction: there is no sender, so RCPT and DATA are not allowed. They
-// used to go on with the sender of the MAIL before it, and the message was stored with that one.
+// A MAIL command which is refused opens no transaction: there is no sender, so RCPT and DATA are not allowed. They
+// used to go on with the sender of the MAIL before it, and the message was stored with that one. A MAIL while a
+// transaction is open is refused before its arguments are looked at (see TestNestedMailKeepsTheTransaction), so the
+// earlier sender here is from a transaction which has been completed.
 func TestRefusedMailEndsTheTransaction(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -55,6 +57,11 @@ func TestRefusedMailEndsTheTransaction(t *testing.T) {
 
 			cl.cmd("EHLO x", "250")
 			cl.cmd("MAIL FROM:<first@b.test>", "250")
+			cl.cmd("RCPT TO:<c@d.test>", "250")
+			cl.cmd("DATA", "354")
+			_, _ = cl.c.Write([]byte("Subject: s\r\n\r\nbody\r\n.\r\n"))
+			cl.expect("250")
+
 			cl.cmd(tc.mail, tc.code)
 
 			// there is no transaction
@@ -68,37 +75,37 @@ func TestRefusedMailEndsTheTransaction(t *testing.T) {
 			_, _ = cl.c.Write([]byte("Subject: s\r\n\r\nbody\r\n.\r\n"))
 			cl.expect("250")
 
-			if got := rec.get(); len(got) != 1 || got[0] != "third@b.test" {
-				t.Fatalf("senders = %v, want only third@b.test", got)
+			if got := rec.get(); !slices.Equal(got, []string{"first@b.test", "third@b.test"}) {
+				t.Fatalf("senders = %v, want [first@b.test third@b.test]", got)
 			}
 		})
 	}
 }
 
-// Control: a second MAIL which is accepted replaces the first, and a MAIL which is refused because a transaction is
-// in progress (nested) does not end it.
-func TestAcceptedAndNestedMail(t *testing.T) {
+// A MAIL while a transaction is open is refused, whether or not a recipient has been accepted, and the transaction
+// goes on with its sender (issue #787). A second MAIL before RCPT used to be accepted and replaced the sender.
+func TestNestedMailKeepsTheTransaction(t *testing.T) {
 	rec := &senderRecorder{}
 	addr, _ := limitServer(t, nil, rec.handler)
 	cl := newSMTPClient(t, addr)
 
 	cl.cmd("EHLO x", "250")
 	cl.cmd("MAIL FROM:<first@b.test>", "250")
-	cl.cmd("MAIL FROM:<second@b.test>", "250") // replaces the first
+	cl.cmd("MAIL FROM:<second@b.test>", "503") // before RCPT: refused, the transaction goes on
 	cl.cmd("RCPT TO:<c@d.test>", "250")
 
-	cl.cmd("MAIL FROM:<nested@b.test>", "503") // refused, the transaction goes on
+	cl.cmd("MAIL FROM:<nested@b.test>", "503") // after RCPT: refused, the transaction goes on
 	cl.cmd("RCPT TO:<e@d.test>", "250")
 	cl.cmd("DATA", "354")
 	_, _ = cl.c.Write([]byte("Subject: s\r\n\r\nbody\r\n.\r\n"))
 	cl.expect("250")
 
-	if got := rec.get(); len(got) != 1 || got[0] != "second@b.test" {
-		t.Fatalf("senders = %v, want only second@b.test", got)
+	if got := rec.get(); len(got) != 1 || got[0] != "first@b.test" {
+		t.Fatalf("senders = %v, want only first@b.test", got)
 	}
 }
 
-// A MAIL which chaos refuses ends the transaction as well.
+// A MAIL which chaos refuses opens no transaction either.
 func TestChaosRefusedMailEndsTheTransaction(t *testing.T) {
 	rec := &senderRecorder{}
 	addr, srv := limitServer(t, nil, rec.handler)
@@ -106,6 +113,10 @@ func TestChaosRefusedMailEndsTheTransaction(t *testing.T) {
 
 	cl.cmd("EHLO x", "250")
 	cl.cmd("MAIL FROM:<first@b.test>", "250")
+	cl.cmd("RCPT TO:<c@d.test>", "250")
+	cl.cmd("DATA", "354")
+	_, _ = cl.c.Write([]byte("Subject: s\r\n\r\nbody\r\n.\r\n"))
+	cl.expect("250")
 
 	// the settings are global, so they are put back once the session has ended
 	origEnabled, origTriggers := chaos.Enabled, chaos.Get()
