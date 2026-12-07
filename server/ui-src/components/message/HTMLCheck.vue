@@ -25,6 +25,8 @@ export default {
 		return {
 			error: false,
 			check: false,
+			copied: false,
+			includeSupported: false,
 			platforms: [],
 			allPlatforms: {
 				windows: "Windows",
@@ -85,6 +87,7 @@ export default {
 					}
 				});
 				const total = y + p + n;
+				o.AllResults = results;
 				o.Results = results.filter((r) => r.Support !== "yes");
 				o.Score = {
 					Found: o.Score.Found,
@@ -283,6 +286,161 @@ export default {
 			return t.match(/^(:|@)/);
 		},
 
+		// convert (sanitised) HTML to plain text
+		htmlToText(html) {
+			const doc = new DOMParser().parseFromString(DOMPurify.sanitize(html), "text/html");
+			return (doc.body.textContent || "").replace(/\s+/g, " ").trim();
+		},
+
+		// escape a value for use inline / within a Markdown table cell
+		mdEscape(v) {
+			return String(v)
+				.replace(/\s+/g, " ")
+				.trim()
+				.replace(/([\\|`*_[\]<>#])/g, "\\$1");
+		},
+
+		// group client results by support & note, then by client (family & platform) with its versions,
+		// so many versions sharing the same note become a single row
+		groupClients(clients) {
+			const supportOrder = { no: 0, partial: 1, yes: 2 };
+			const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+			const groups = new Map();
+
+			clients.forEach((c) => {
+				const note = c.NoteNumber || "";
+				const key = c.Support + "|" + note;
+				if (!groups.has(key)) {
+					groups.set(key, { support: c.Support, note, clients: new Map() });
+				}
+				// Name is "<family> <platform> (<version>)", strip the version to get the client label
+				const suffix = " (" + c.Version + ")";
+				const label = c.Name.endsWith(suffix) ? c.Name.slice(0, -suffix.length) : c.Name;
+				const byClient = groups.get(key).clients;
+				if (!byClient.has(label)) {
+					byClient.set(label, []);
+				}
+				byClient.get(label).push(c.Version);
+			});
+
+			return [...groups.values()]
+				.sort(
+					(a, b) =>
+						(supportOrder[a.support] ?? 3) - (supportOrder[b.support] ?? 3) || natural(a.note, b.note),
+				)
+				.map((g) => ({
+					support: g.support,
+					note: g.note,
+					clients: [...g.clients.entries()]
+						.sort((a, b) => natural(a[0], b[0]))
+						.map(([label, versions]) => ({ label, versions: versions.sort(natural) })),
+				}));
+		},
+
+		// build a Markdown report from the on-screen summary (respects the selected platforms)
+		toMarkdown() {
+			const s = this.summary;
+			if (!s) {
+				return "";
+			}
+
+			const pct = (v) => this.round2dm(v) + "%";
+			const platforms = Object.keys(this.allPlatforms)
+				.filter((k) => this.platforms.indexOf(k) !== -1)
+				.map((k) => this.allPlatforms[k]);
+
+			const lines = ["# HTML check", ""];
+			if (this.message.Subject) {
+				lines.push("**Subject:** " + this.mdEscape(this.message.Subject), "");
+			}
+			lines.push(
+				`**Support:** ${pct(s.Total.Supported)} supported, ${pct(s.Total.Partial)} partially supported, ${pct(s.Total.Unsupported)} not supported`,
+				"",
+				"**Included:** " +
+					(this.includeSupported
+						? "supported, partially supported, not supported"
+						: "partially supported, not supported"),
+				"",
+				`**Scope:** ${s.Warnings.length} warnings from ${s.Total.Nodes} HTML nodes, ${this.check.Total.Tests} tests`,
+				"",
+				"**Platforms:** " + platforms.join(", "),
+				"",
+				"## Warnings",
+			);
+
+			s.Warnings.forEach((w) => {
+				const clients = this.includeSupported ? w.AllResults || [] : w.Results;
+
+				// warnings without client data (eg: <script>) are listed without a table
+				if (clients.length === 0 && (w.AllResults || []).length > 0) {
+					return;
+				}
+
+				lines.push(
+					"",
+					`### ${this.mdEscape(w.Title)} (${w.Category}), ${w.Score.Found} ${w.Score.Found === 1 ? "match" : "matches"}`,
+					"",
+					`${pct(w.Score.Supported)} supported, ${pct(w.Score.Partial)} partially supported, ${pct(w.Score.Unsupported)} not supported`,
+				);
+
+				const cited = new Set();
+				if (clients.length) {
+					lines.push("", "| Support | Note | Clients |", "| --- | --- | --- |");
+					this.groupClients(clients).forEach((g) => {
+						g.note.split(/\D+/).forEach((n) => n && cited.add(n));
+						const list = g.clients
+							.map(
+								(c) =>
+									this.mdEscape(c.label) + ": " + c.versions.map((v) => this.mdEscape(v)).join(", "),
+							)
+							.join("; ");
+						lines.push(`| ${this.mdEscape(g.support)} | ${this.mdEscape(g.note)} | ${list} |`);
+					});
+				}
+
+				const notes = Object.keys(w.NotesByNumber || {})
+					.filter((n) => cited.has(n))
+					.sort((a, b) => a - b);
+				if (notes.length) {
+					lines.push("", "**Notes**", "");
+					notes.forEach((n) => lines.push(`${n}. ${this.mdEscape(this.htmlToText(w.NotesByNumber[n]))}`));
+				}
+
+				if (/^https:\/\/(www\.)?caniemail\.com\//.test(w.URL || "")) {
+					lines.push("", "**Reference:** <" + w.URL + ">");
+				}
+			});
+
+			lines.push("", "Scores use compatibility data from caniemail.com.", "");
+
+			return lines.join("\n");
+		},
+
+		copyMarkdown() {
+			navigator.clipboard.writeText(this.toMarkdown()).then(
+				() => {
+					this.copied = true;
+					setTimeout(() => {
+						this.copied = false;
+					}, 2000);
+				},
+				() => {
+					alert("Failed to copy to clipboard");
+				},
+			);
+		},
+
+		downloadMarkdown() {
+			const url = URL.createObjectURL(new Blob([this.toMarkdown()], { type: "text/markdown" }));
+			const a = document.createElement("a");
+			a.href = url;
+			a.download = "html-check-" + this.message.ID + ".md";
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			URL.revokeObjectURL(url);
+		},
+
 		round(v) {
 			return Math.round(v);
 		},
@@ -357,6 +515,28 @@ export default {
 						</template>
 					</vc-donut>
 
+					<div class="input-group justify-content-center mb-2">
+						<button v-if="copyToClipboardSupported" class="btn btn-outline-secondary" @click="copyMarkdown">
+							<i class="bi" :class="copied ? 'bi-check-lg text-success' : 'bi-clipboard'"></i>
+							Copy as Markdown
+						</button>
+						<button class="btn btn-outline-secondary" @click="downloadMarkdown">
+							<i class="bi bi-download"></i>
+							Download .md
+						</button>
+					</div>
+					<div class="form-check form-switch d-flex justify-content-center gap-2 mb-3">
+						<input
+							id="CheckIncludeSupported"
+							v-model="includeSupported"
+							class="form-check-input"
+							type="checkbox"
+							role="switch"
+						/>
+						<label class="form-check-label small" for="CheckIncludeSupported">
+							Include fully supported clients in export
+						</label>
+					</div>
 					<div class="input-group justify-content-center mb-3">
 						<button
 							class="btn btn-outline-secondary"
