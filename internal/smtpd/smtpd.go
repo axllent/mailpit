@@ -654,17 +654,19 @@ loop:
 				s.writef("503 5.5.1 Bad sequence of commands (HELO/EHLO required before MAIL)")
 				break
 			}
-			if to != nil {
+			// MAIL must not be sent while a transaction is open (RFC 5321 section 4.1.4). The transaction is open
+			// from an accepted MAIL until DATA, RSET, HELO/EHLO or STARTTLS, whether or not any RCPT has been
+			// accepted. It used to be refused only once a recipient had been accepted, so a second MAIL before
+			// that (or after a refused RCPT) silently replaced the sender. A refused MAIL leaves the open
+			// transaction as it was.
+			if gotFROM {
 				s.writef("503 5.5.1 Bad sequence of commands (RSET/HELO/EHLO required before MAIL)")
 				break
 			}
 
-			// A MAIL command starts a new transaction, so nothing of the one before it is kept. If this one is
-			// refused there is none, and RCPT and DATA are not allowed (they used to go on with the earlier sender).
-			from = ""
-			gotFROM = false
-			to = nil
-			hasRejectedRecipients = false
+			// No transaction is open here. If this MAIL is refused there is still none, and RCPT and DATA are not
+			// allowed.
+			resetTransaction()
 
 			match, err := extractAndValidateAddress(mailFromRE, args)
 			if match == nil {

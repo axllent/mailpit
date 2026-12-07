@@ -355,6 +355,14 @@ func middleWareFunc(fn http.HandlerFunc) http.HandlerFunc {
 
 		w.Header().Set("Content-Security-Policy", cspHeader)
 
+		// A browser navigation (a form submitted from a page, which can send a "text/plain" body without CORS) is
+		// never how the API is used: the UI uses fetch(), and other clients do not send Sec-Fetch-Mode. The
+		// handlers decode their JSON without looking at the Content-Type, so this is what refuses a form.
+		if strings.HasPrefix(r.URL.Path, config.Webroot+"api/") && isNavigationWithBody(r) {
+			http.Error(w, "Blocked: the API is not available to form submissions", http.StatusForbidden)
+			return
+		}
+
 		if strings.HasPrefix(r.URL.Path, config.Webroot+"api/") || isHTMLPreviewRoute(r.URL.Path) {
 			if allowed := corsOriginAccessControl(r); !allowed {
 				http.Error(w, "Blocked due to CORS violation", http.StatusForbidden)
@@ -400,6 +408,20 @@ func middleWareFunc(fn http.HandlerFunc) http.HandlerFunc {
 		gzr := gzipResponseWriter{Writer: gz, ResponseWriter: w}
 		fn(gzr, r)
 	}
+}
+
+// isNavigationWithBody returns whether the request changes something and is a browser navigation (such as a
+// form submission), as reported by the Sec-Fetch-Mode header which a page can not set or remove.
+func isNavigationWithBody(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+
+	// "nested-navigate" is how a navigation in an iframe (a form which targets one) is reported by some browsers
+	mode := strings.ToLower(r.Header.Get("Sec-Fetch-Mode"))
+
+	return mode == "navigate" || mode == "nested-navigate"
 }
 
 // isHTMLPreviewRoute returns whether the path is the HTML preview of a message: the webroot, "view/", an ID of

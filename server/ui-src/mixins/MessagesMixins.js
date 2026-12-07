@@ -50,7 +50,7 @@ export default {
 				params.start = pagination.start;
 			}
 
-			this.get(this.apiURI, params, (response) => {
+			const updateMessages = (response) => {
 				mailbox.total = response.data.total; // all messages
 				mailbox.unread = response.data.unread; // all unread messages
 				mailbox.tags = response.data.tags; // all tags
@@ -62,7 +62,7 @@ export default {
 
 				if (response.data.count === 0 && response.data.start > 0) {
 					pagination.start = 0;
-					return this.loadMessages();
+					return this.loadMessages(onComplete);
 				}
 
 				if (mailbox.lastMessage) {
@@ -90,6 +90,13 @@ export default {
 
 				window.scrollInPlace = false;
 
+				if (typeof onComplete === "function") {
+					onComplete();
+				}
+			};
+
+			this.get(this.apiURI, params, updateMessages, (err) => {
+				this.handleError(err);
 				if (typeof onComplete === "function") {
 					onComplete();
 				}
