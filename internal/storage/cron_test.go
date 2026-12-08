@@ -2,8 +2,11 @@ package storage
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/axllent/mailpit/config"
 )
 
 func TestMaxAgeCutoff(t *testing.T) {
@@ -43,5 +46,69 @@ func TestMaxAgeCutoff(t *testing.T) {
 				t.Errorf("cutoff %s is not in the past", time.UnixMilli(ts).UTC())
 			}
 		})
+	}
+}
+
+func remainingIDs(t *testing.T) []string {
+	t.Helper()
+
+	rows, err := db.Query(`SELECT ID FROM ` + tenant("mailbox") + ` ORDER BY Created DESC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	ids := []string{}
+
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+
+		ids = append(ids, id)
+	}
+
+	return ids
+}
+
+func TestPruneWithNothingToPrune(t *testing.T) {
+	setup("")
+	t.Cleanup(func() { config.MaxMessages = 0 })
+
+	ids := seedMessages(t, 5, false)
+
+	config.MaxMessages = 10
+	pruneMessages()
+
+	if got := remainingIDs(t); !slices.Equal(got, ids) {
+		t.Errorf("remaining %v, want %v", got, ids)
+	}
+}
+
+// Each batch is its own transaction, so a failing batch keeps the batches before it deleted.
+func TestPruneCommitsEachBatch(t *testing.T) {
+	setup("")
+	t.Cleanup(func() { config.MaxMessages = 0 })
+
+	orig := pruneBatchSize
+	pruneBatchSize = 4
+	t.Cleanup(func() { pruneBatchSize = orig })
+
+	ids := seedMessages(t, 30, false)
+
+	// ids 10 to 29 are pruned in batches of 4, and the fourth batch (ids 22 to 25) fails
+	if _, err := db.Exec(`CREATE TEMP TRIGGER fail_prune BEFORE DELETE ON ` + tenant("mailbox") + ` WHEN old.ID = '` + ids[23] + `' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _, _ = db.Exec(`DROP TRIGGER IF EXISTS temp.fail_prune`) })
+
+	config.MaxMessages = 10
+	pruneMessages()
+
+	if got, want := remainingIDs(t), slices.Concat(ids[:10], ids[22:]); !slices.Equal(got, want) {
+		t.Errorf("remaining %v, want %v", got, want)
 	}
 }
