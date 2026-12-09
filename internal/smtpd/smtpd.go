@@ -21,6 +21,8 @@
 //     all rejected and dropped is acknowledged, and nothing more).
 //   - XCLIENT arguments which are not name=value are ignored.
 //   - The Received header is only made for a message which is passed on, and its date has no padded day.
+//   - The "with" clause of the Received header is SMTP, ESMTP, ESMTPS, ESMTPA or ESMTPSA as per RFC 3848, rather
+//     than always SMTP, so a message records whether it arrived over TLS and from an authenticated client (#785).
 //
 // Limits and robustness
 //   - A command line is at most 2048 bytes (GHSA-w878-pj84-3j5v).
@@ -404,6 +406,7 @@ type session struct {
 	remoteHostCh  chan string // Result of the reverse DNS lookup which is still running, nil if there is none
 	remoteHostBy  time.Time   // When the lookup which is running gives up
 	remoteName    string      // Remote hostname as supplied with EHLO
+	esmtp         bool        // The client greeted with EHLO rather than HELO
 	xClient       string      // Information string as supplied with XCLIENT
 	xClientADDR   string      // Information string as supplied with XCLIENT ADDR
 	xClientNAME   string      // Information string as supplied with XCLIENT NAME
@@ -623,6 +626,7 @@ loop:
 		switch verb {
 		case "HELO":
 			s.remoteName = args
+			s.esmtp = false
 			s.writef("250 %s greets %s", s.srv.Hostname, s.remoteName)
 
 			// RFC 2821 section 4.1.4 specifies that EHLO has the same effect as RSET, so reset for HELO too.
@@ -633,6 +637,7 @@ loop:
 			hasRejectedRecipients = false
 		case "EHLO":
 			s.remoteName = args
+			s.esmtp = true
 			s.writef("%s", s.makeEHLOResponse())
 
 			// RFC 2821 section 4.1.4 specifies that EHLO has the same effect as RSET.
@@ -1239,9 +1244,28 @@ func (s *session) makeHeaders(to []string) []byte {
 
 	now := time.Now().Format("Mon, 2 Jan 2006 15:04:05 -0700 (MST)")
 	fmt.Fprintf(&buffer, "Received: from %s (%s [%s])\r\n", s.remoteName, s.remoteHost, s.remoteIP)
-	fmt.Fprintf(&buffer, "        by %s (%s) with SMTP\r\n", s.srv.Hostname, s.srv.AppName)
+	fmt.Fprintf(&buffer, "        by %s (%s) with %s\r\n", s.srv.Hostname, s.srv.AppName, s.withProtocol())
 	fmt.Fprintf(&buffer, "        for <%s>; %s\r\n", to[0], now)
 	return buffer.Bytes()
+}
+
+// withProtocol returns the protocol type for the "with" clause of the Received header as per RFC 3848,
+// so a message records whether it arrived over TLS (ESMTPS) and from an authenticated client (ESMTPA).
+// A client which greeted with HELO uses plain SMTP, which has no TLS or AUTH extensions to record.
+func (s *session) withProtocol() string {
+	if !s.esmtp {
+		return "SMTP"
+	}
+
+	p := "ESMTP"
+	if s.tls {
+		p += "S"
+	}
+	if s.authenticated {
+		p += "A"
+	}
+
+	return p
 }
 
 // Determine allowed authentication mechanisms.

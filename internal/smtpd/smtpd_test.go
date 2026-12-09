@@ -890,6 +890,75 @@ func TestMakeHeaders(t *testing.T) {
 	}
 }
 
+// The protocol type in the Received header follows RFC 3848.
+func TestWithProtocol(t *testing.T) {
+	tests := []struct {
+		esmtp, tls, auth bool
+		want             string
+	}{
+		{false, false, false, "SMTP"},
+		{false, true, true, "SMTP"}, // HELO has no TLS or AUTH extensions to record
+		{true, false, false, "ESMTP"},
+		{true, true, false, "ESMTPS"},
+		{true, false, true, "ESMTPA"},
+		{true, true, true, "ESMTPSA"},
+	}
+
+	for _, tt := range tests {
+		s := &session{esmtp: tt.esmtp, tls: tt.tls, authenticated: tt.auth}
+		if got := s.withProtocol(); got != tt.want {
+			t.Errorf("withProtocol() with esmtp=%v tls=%v auth=%v returned %q, want %q", tt.esmtp, tt.tls, tt.auth, got, tt.want)
+		}
+	}
+}
+
+// A message delivered after STARTTLS records ESMTPS in its Received header, and the same
+// message delivered without STARTTLS records ESMTP, so a downgrade to plain text is visible.
+func TestReceivedHeaderTLS(t *testing.T) {
+	for _, useTLS := range []bool{true, false} {
+		var data []byte
+		handler := func(_ net.Addr, _ string, _ []string, d []byte) error {
+			data = d
+			return nil
+		}
+
+		server := &Server{
+			Hostname:  "serverName",
+			AppName:   "smtpd",
+			Handler:   handler,
+			TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
+		}
+
+		var conn net.Conn = newConn(t, server)
+		cmdCode(t, conn, "EHLO host.example.com", "250")
+
+		if useTLS {
+			cmdCode(t, conn, "STARTTLS", "220")
+			tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
+			if err := tlsConn.Handshake(); err != nil {
+				t.Fatalf("TLS handshake failed: %v", err)
+			}
+			conn = tlsConn
+			cmdCode(t, conn, "EHLO host.example.com", "250")
+		}
+
+		cmdCode(t, conn, "MAIL FROM:<sender@example.com>", "250")
+		cmdCode(t, conn, "RCPT TO:<recipient@example.com>", "250")
+		cmdCode(t, conn, "DATA", "354")
+		cmdCode(t, conn, "Test message.\r\n.", "250")
+		cmdCode(t, conn, "QUIT", "221")
+		_ = conn.Close()
+
+		want := "        by serverName (smtpd) with ESMTP\r\n"
+		if useTLS {
+			want = "        by serverName (smtpd) with ESMTPS\r\n"
+		}
+		if !strings.Contains(string(data), want) {
+			t.Errorf("TLS=%v: message does not contain %q:\n%s", useTLS, want, data)
+		}
+	}
+}
+
 // Test parsing of commands into verbs and arguments.
 func TestParseLine(t *testing.T) {
 	tests := []struct {
