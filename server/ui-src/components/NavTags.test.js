@@ -60,3 +60,9 @@ test("toggling a searched tag containing a dot removes it", () => {
 	const { toggle } = setup("tag:qa.prod hello");
 	assert.equal(toggle("qa.prod"), "hello");
 });
+
+test("escapeTag escapes backslashes and dots", () => {
+	const { instance } = setup("");
+	assert.equal(instance.escapeTag("\\"), "\\\\");
+	assert.equal(instance.escapeTag("."), "\\.");
+});

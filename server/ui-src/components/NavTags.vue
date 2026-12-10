@@ -14,9 +14,9 @@ export default {
 	},
 
 	methods: {
-		// escape dots (the only RegExp special character allowed in tag names)
+		// escape dots (the only RegExp special character allowed in tag names) and backslashes for completeness
 		escapeTag(tag) {
-			return tag.replace(/\./g, "\\.");
+			return tag.replace(/[\\.]/g, "\\$&");
 		},
 
 		// test whether a tag is currently being searched for (in the URL)
