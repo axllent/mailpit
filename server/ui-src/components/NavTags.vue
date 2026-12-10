@@ -14,6 +14,11 @@ export default {
 	},
 
 	methods: {
+		// escape dots (the only RegExp special character allowed in tag names)
+		escapeTag(tag) {
+			return tag.replace(/\./g, "\\.");
+		},
+
 		// test whether a tag is currently being searched for (in the URL)
 		inSearch(tag) {
 			const urlParams = new URLSearchParams(window.location.search);
@@ -22,7 +27,8 @@ export default {
 				return false;
 			}
 
-			const re = new RegExp(`(^|\\s)tag:("${tag}"|${tag}\\b)`, "i");
+			const name = this.escapeTag(tag);
+			const re = new RegExp(`(^|\\s)tag:("${name}"|${name}(?=\\s|$))`, "i");
 			return query.match(re);
 		},
 
@@ -33,7 +39,7 @@ export default {
 			const urlParams = new URLSearchParams(window.location.search);
 			let query = urlParams.get("q") ? urlParams.get("q") : "";
 
-			const re = new RegExp(`(^|\\s)((-|\\!)?tag:"?${tag}"?)($|\\s)`, "i");
+			const re = new RegExp(`(^|\\s)((-|\\!)?tag:"?${this.escapeTag(tag)}"?)($|\\s)`, "i");
 
 			if (query.match(re)) {
 				// remove is exists
