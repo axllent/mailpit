@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/axllent/mailpit/internal/accounts"
 	"github.com/axllent/mailpit/internal/htmlcheck"
 	"github.com/axllent/mailpit/internal/linkcheck"
 	"github.com/axllent/mailpit/internal/rspamd"
 	"github.com/axllent/mailpit/internal/smtpd/chaos"
 	"github.com/axllent/mailpit/internal/spamassassin"
 	"github.com/axllent/mailpit/internal/stats"
+	"github.com/axllent/mailpit/internal/storage"
 )
 
 // Route describes a single API operation.
@@ -77,6 +79,14 @@ const (
 func spamAssassinEnabled() bool { return config.EnableSpamAssassin != "" }
 
 func rspamdEnabled() bool { return config.EnableRspamd != "" }
+
+const tokenAccessDescription = "Only available when accounts (Active Directory) are enabled, and only to an administrator " +
+	"signed in to the web UI. An access token cannot be used to manage access tokens."
+
+type tokenParams struct {
+	// Access token database ID
+	ID string `path:"id" json:"-"`
+}
 
 // ---- Documentation-only types: path and query parameters, and response bodies ----
 
@@ -550,6 +560,53 @@ var Routes = []Route{
 		Response:            chaos.Triggers{},
 		ContentTypes:        []string{jsonType},
 		ResponseDescription: "Response for the Chaos triggers configuration",
+	},
+	{
+		Method:              http.MethodGet,
+		Path:                "/api/v1/tokens",
+		Handler:             GetAPITokens,
+		Enabled:             accounts.Enabled,
+		ID:                  "GetAPITokens",
+		Tag:                 "accounts",
+		Summary:             "List access tokens",
+		Description:         "Returns the API access tokens, newest first. " + tokenAccessDescription,
+		Response:            []storage.APIToken{},
+		ContentTypes:        []string{jsonType},
+		ResponseDescription: "Access tokens",
+		ExtraErrors:         []int{http.StatusUnauthorized, http.StatusForbidden},
+	},
+	{
+		Method:  http.MethodPost,
+		Path:    "/api/v1/tokens",
+		Handler: CreateAPIToken,
+		Enabled: accounts.Enabled,
+		ID:      "CreateAPIToken",
+		Tag:     "accounts",
+		Summary: "Create an access token",
+		Description: "Creates an API access token. The token is only returned by this request. It is used in the " +
+			"`Authorization: Bearer <token>` header. " + tokenAccessDescription,
+		Body:                CreateAPITokenRequest{},
+		Response:            CreatedAPIToken{},
+		ContentTypes:        []string{jsonType},
+		ResponseDescription: "The new access token",
+		ExtraErrors:         []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusUnsupportedMediaType},
+	},
+	{
+		Method:              http.MethodDelete,
+		Path:                "/api/v1/tokens/{id}",
+		Handler:             DeleteAPIToken,
+		Enabled:             accounts.Enabled,
+		ID:                  "DeleteAPIToken",
+		Tag:                 "accounts",
+		Summary:             "Revoke an access token",
+		Description:         "Revokes an API access token. " + tokenAccessDescription,
+		Params:              tokenParams{},
+		Response:            TextBody(""),
+		ContentTypes:        []string{textType},
+		ResponseDescription: "Plain text \"ok\" response",
+		ResponseExample:     TextBody("ok"),
+		NotFound:            true,
+		ExtraErrors:         []int{http.StatusUnauthorized, http.StatusForbidden},
 	},
 	{
 		Method:  http.MethodGet,

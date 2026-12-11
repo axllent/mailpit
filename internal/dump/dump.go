@@ -52,6 +52,9 @@ var (
 	// URL is the base URL of a remove Mailpit instance
 	URL string
 
+	// Token is an optional API access token, for a remote instance with accounts enabled
+	Token string
+
 	dumpIDs = make(map[string]struct {
 		Timestamp time.Time
 	})
@@ -190,11 +193,25 @@ func loadIDs() error {
 	return nil
 }
 
+// httpGet requests a URL of the remote instance, with the access token if there is one.
+func httpGet(url string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if Token != "" {
+		req.Header.Set("Authorization", "Bearer "+Token)
+	}
+
+	return httpClient.Do(req)
+}
+
 // fetchSummaryPage fetches a single page of the remote messages summary,
 // starting at the given offset.
 func fetchSummaryPage(start int) (*apiv1.MessagesSummary, error) {
 	url := base + "api/v1/messages?limit=" + strconv.Itoa(pageSize) + "&start=" + strconv.Itoa(start)
-	res, err := httpClient.Get(url)
+	res, err := httpGet(url)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +260,7 @@ func saveMessages() error {
 		limit := int64(config.MaxMessageSize) * 1024 * 1024
 
 		if base != "" {
-			res, err := httpClient.Get(base + "api/v1/message/" + id + "/raw")
+			res, err := httpGet(base + "api/v1/message/" + id + "/raw")
 
 			if err != nil {
 				logger.Log().Errorf("error fetching message %s: %s", id, err.Error())

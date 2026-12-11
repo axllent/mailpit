@@ -92,7 +92,7 @@ export default {
 					{{ formatNumber(mailbox.unread) }}
 				</span>
 			</RouterLink>
-			<template v-if="!mailbox.selected.length">
+			<template v-if="!mailbox.selected.length && !mailbox.readOnly">
 				<button
 					v-if="mailbox.skipConfirmations"
 					class="list-group-item list-group-item-action"

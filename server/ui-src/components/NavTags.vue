@@ -86,7 +86,7 @@ export default {
 		<div class="mt-4 text-muted">
 			<button class="btn btn-sm dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false">Tags</button>
 			<ul class="dropdown-menu dropdown-menu-end">
-				<li>
+				<li v-if="!mailbox.readOnly">
 					<button class="dropdown-item" data-bs-toggle="modal" data-bs-target="#EditTagsModal">
 						Edit tags
 					</button>

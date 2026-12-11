@@ -1,4 +1,5 @@
 <script>
+import AccountTokens from "./AccountTokens.vue";
 import AjaxLoader from "./AjaxLoader.vue";
 import Settings from "./AppSettings.vue";
 import CommonMixins from "../mixins/CommonMixins";
@@ -6,6 +7,7 @@ import { mailbox } from "../stores/mailbox";
 
 export default {
 	components: {
+		AccountTokens,
 		AjaxLoader,
 		Settings,
 	},
@@ -38,6 +40,12 @@ export default {
 			this.get(this.resolve("/api/v1/info"), false, (response) => {
 				mailbox.appInfo = response.data;
 				this.modal("AppInfoModal").show();
+			});
+		},
+
+		signOut() {
+			this.post(this.resolve("/logout"), null, () => {
+				window.location.assign(this.resolve("/login"));
 			});
 		},
 
@@ -74,6 +82,30 @@ export default {
 <template>
 	<template v-if="!modals">
 		<div class="bg-body ms-sm-n1 me-sm-n1 py-2 text-muted small about-mailpit">
+			<div v-if="mailbox.uiConfig.Account?.Enabled" class="d-flex align-items-center gap-1 mb-2 ps-2">
+				<span
+					class="text-truncate me-auto"
+					:title="mailbox.uiConfig.Account.DisplayName || mailbox.uiConfig.Account.Username"
+					data-testid="account-name"
+				>
+					<i class="bi bi-person-fill me-1"></i>
+					{{ mailbox.uiConfig.Account.Username }}
+					<span v-if="mailbox.readOnly" class="badge text-bg-secondary ms-1">read-only</span>
+				</span>
+				<button
+					v-if="!mailbox.readOnly"
+					class="btn btn-sm btn-outline-secondary"
+					data-bs-toggle="modal"
+					data-bs-target="#TokensModal"
+					title="API access tokens"
+				>
+					<i class="bi bi-key-fill"></i>
+				</button>
+				<button class="btn btn-sm btn-outline-secondary" title="Sign out" @click="signOut()">
+					<i class="bi bi-box-arrow-right"></i>
+				</button>
+			</div>
+
 			<button class="text-muted btn btn-sm" @click="loadInfo()">
 				<i class="bi bi-info-circle-fill me-1"></i>
 				About
@@ -402,6 +434,7 @@ export default {
 		</div>
 
 		<Settings />
+		<AccountTokens v-if="mailbox.uiConfig.Account?.Enabled && !mailbox.readOnly" />
 	</template>
 
 	<AjaxLoader :loading="loading" />

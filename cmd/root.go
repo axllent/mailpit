@@ -111,6 +111,16 @@ func init() {
 	rootCmd.Flags().BoolVar(&config.DisableHTTPCompression, "disable-http-compression", config.DisableHTTPCompression, "Disable HTTP compression support (web UI & API)")
 	rootCmd.Flags().BoolVar(&config.HideDeleteAllButton, "hide-delete-all-button", config.HideDeleteAllButton, "Hide the \"Delete all\" button in the web UI")
 
+	// Accounts (Active Directory)
+	rootCmd.Flags().StringVar(&config.LDAPURL, "ldap-url", config.LDAPURL, "Active Directory URL (ldaps://host), enables web UI accounts & API tokens")
+	rootCmd.Flags().BoolVar(&config.LDAPStartTLS, "ldap-starttls", config.LDAPStartTLS, "Use StartTLS with an ldap:// URL")
+	rootCmd.Flags().StringVar(&config.LDAPCAFile, "ldap-ca-file", config.LDAPCAFile, "CA certificate file to verify the domain controller")
+	rootCmd.Flags().StringVar(&config.LDAPDomain, "ldap-domain", config.LDAPDomain, "Active Directory domain (eg: example.com)")
+	rootCmd.Flags().StringVar(&config.LDAPBaseDN, "ldap-base-dn", config.LDAPBaseDN, "Base DN to search for users (eg: DC=example,DC=com)")
+	rootCmd.Flags().StringVar(&config.LDAPAdminGroup, "ldap-admin-group", config.LDAPAdminGroup, "DN of the group with administrator access")
+	rootCmd.Flags().StringVar(&config.LDAPUserGroup, "ldap-user-group", config.LDAPUserGroup, "DN of the group with read-only access")
+	rootCmd.Flags().StringVar(&config.LDAPSessionLifetime, "ldap-session-lifetime", config.LDAPSessionLifetime, "How long a web UI sign-in lasts (default 8h)")
+
 	// Send API
 	rootCmd.Flags().StringVar(&config.SendAPIAuthFile, "send-api-auth-file", config.SendAPIAuthFile, "A password file for Send API authentication")
 	rootCmd.Flags().BoolVar(&config.SendAPIAuthAcceptAny, "send-api-auth-accept-any", config.SendAPIAuthAcceptAny, "Accept any username and password for the Send API endpoint, including none")
@@ -246,6 +256,16 @@ func initConfigFromEnv() {
 	if getEnabledFromEnv("MP_HIDE_DELETE_ALL_BUTTON") {
 		config.HideDeleteAllButton = true
 	}
+
+	// Accounts (Active Directory)
+	config.LDAPURL = os.Getenv("MP_LDAP_URL")
+	config.LDAPStartTLS = getEnabledFromEnv("MP_LDAP_STARTTLS")
+	config.LDAPCAFile = os.Getenv("MP_LDAP_CA_FILE")
+	config.LDAPDomain = os.Getenv("MP_LDAP_DOMAIN")
+	config.LDAPBaseDN = os.Getenv("MP_LDAP_BASE_DN")
+	config.LDAPAdminGroup = os.Getenv("MP_LDAP_ADMIN_GROUP")
+	config.LDAPUserGroup = os.Getenv("MP_LDAP_USER_GROUP")
+	config.LDAPSessionLifetime = os.Getenv("MP_LDAP_SESSION_LIFETIME")
 
 	// Send API
 	config.SendAPIAuthFile = os.Getenv("MP_SEND_API_AUTH_FILE")

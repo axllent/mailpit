@@ -1251,6 +1251,208 @@
         }
       }
     },
+    "/api/v1/tokens": {
+      "get": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "List access tokens",
+        "description": "Returns the API access tokens, newest first. Only available when accounts (Active Directory) are enabled, and only to an administrator signed in to the web UI. An access token cannot be used to manage access tokens.",
+        "operationId": "GetAPITokens",
+        "responses": {
+          "200": {
+            "description": "Access tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/APIToken"
+                  },
+                  "type": "array"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Create an access token",
+        "description": "Creates an API access token. The token is only returned by this request. It is used in the `Authorization: Bearer \u003ctoken\u003e` header. Only available when accounts (Active Directory) are enabled, and only to an administrator signed in to the web UI. An access token cannot be used to manage access tokens.",
+        "operationId": "CreateAPIToken",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAPITokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new access token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedAPIToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tokens/{id}": {
+      "delete": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Revoke an access token",
+        "description": "Revokes an API access token. Only available when accounts (Active Directory) are enabled, and only to an administrator signed in to the web UI. An access token cannot be used to manage access tokens.",
+        "operationId": "DeleteAPIToken",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Access token database ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain text \"ok\" response",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "examples": {
+                  "Example": {
+                    "value": "ok"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Server error will return with a 400 status code\nwith the error message in the body",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found error will return a 404 status code",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/webui": {
       "get": {
         "tags": [
@@ -1400,6 +1602,55 @@
   },
   "components": {
     "schemas": {
+      "APIToken": {
+        "description": "APIToken describes an access token for the API. The token itself is not stored.",
+        "properties": {
+          "Created": {
+            "description": "When the token was created",
+            "format": "date-time",
+            "type": "string"
+          },
+          "CreatedBy": {
+            "description": "Username of the administrator who created the token",
+            "examples": [
+              "jsmith"
+            ],
+            "type": "string"
+          },
+          "Expires": {
+            "description": "When the token expires, null if it does not",
+            "format": "date-time",
+            "type": "string"
+          },
+          "ID": {
+            "description": "Database ID",
+            "examples": [
+              "iAfZVVe2UQfNSG5BAjgYwa"
+            ],
+            "type": "string"
+          },
+          "LastUsed": {
+            "description": "When the token was last used (to within a minute), null if it has not been",
+            "format": "date-time",
+            "type": "string"
+          },
+          "Name": {
+            "description": "Name given to the token",
+            "examples": [
+              "CI pipeline"
+            ],
+            "type": "string"
+          },
+          "Role": {
+            "description": "What the token may do, either \"readonly\" or \"admin\"",
+            "examples": [
+              "readonly"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Address": {
         "properties": {
           "Address": {
@@ -1601,6 +1852,51 @@
           "Sender": {
             "$ref": "#/components/schemas/ChaosTrigger",
             "description": "Sender trigger to fail on From, Sender"
+          }
+        },
+        "type": "object"
+      },
+      "CreateAPITokenRequest": {
+        "description": "CreateAPITokenRequest is the request to create an access token.",
+        "properties": {
+          "ExpiresInDays": {
+            "description": "Number of days until the token expires, 0 for never",
+            "examples": [
+              90
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "Name": {
+            "description": "Name to identify the token by, at most 100 characters",
+            "examples": [
+              "CI pipeline"
+            ],
+            "type": "string"
+          },
+          "Role": {
+            "description": "Either \"readonly\" or \"admin\". Sending and changing anything requires \"admin\".",
+            "examples": [
+              "readonly"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreatedAPIToken": {
+        "description": "CreatedAPIToken is a new access token.",
+        "properties": {
+          "Details": {
+            "$ref": "#/components/schemas/APIToken",
+            "description": "The stored details of the token"
+          },
+          "Token": {
+            "description": "The access token, which cannot be shown again",
+            "examples": [
+              "mpt_0Z4yD5wWkq3mJtW2qZb8c9yqVbq3m5b1Xo2m4c6e8g0"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -2761,9 +3057,47 @@
         },
         "type": "object"
       },
+      "WebUIAccount": {
+        "description": "WebUIAccount is the account of the web UI user.",
+        "properties": {
+          "DisplayName": {
+            "description": "Name of the user",
+            "examples": [
+              "Jane Smith"
+            ],
+            "type": "string"
+          },
+          "Enabled": {
+            "description": "Whether accounts are enabled, if not then the other fields are empty",
+            "examples": [
+              true
+            ],
+            "type": "boolean"
+          },
+          "Role": {
+            "description": "Either \"readonly\" or \"admin\"",
+            "examples": [
+              "admin"
+            ],
+            "type": "string"
+          },
+          "Username": {
+            "description": "Username",
+            "examples": [
+              "jsmith"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "WebUIConfiguration": {
         "description": "WebUIConfiguration returns the Web UI configuration settings",
         "properties": {
+          "Account": {
+            "$ref": "#/components/schemas/WebUIAccount",
+            "description": "The signed in account"
+          },
           "ChaosEnabled": {
             "description": "Whether Chaos support is enabled at runtime",
             "examples": [

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/axllent/mailpit/internal/accounts"
 	"github.com/axllent/mailpit/internal/auth"
 	"github.com/axllent/mailpit/internal/connlimit"
 	"github.com/axllent/mailpit/internal/licenses"
@@ -44,6 +45,8 @@ const (
 	// A value of 0 means unlimited. Used by sendAPIAuthMiddleware to honour
 	// config.MaxMessageSize for the send endpoint.
 	bodyLimitKey
+	// publicRouteKey is set by publicRoute for what can be used without signing in to an account.
+	publicRouteKey
 )
 
 // Listen will start the httpd
@@ -72,12 +75,15 @@ func Listen() {
 	r.HandleFunc("GET "+config.Webroot+"proxy", middleWareFunc(handlers.ProxyHandler))
 
 	// virtual filesystem for /dist/ & some individual files
-	r.Handle("GET "+config.Webroot+"dist/", middleWareFunc(embedController))
+	r.Handle("GET "+config.Webroot+"dist/", publicRoute(embedController))
 	r.Handle("GET "+config.Webroot+"api/", middleWareFunc(embedController))
-	r.Handle("GET "+config.Webroot+"favicon.ico", middleWareFunc(embedController))
-	r.Handle("GET "+config.Webroot+"favicon.svg", middleWareFunc(embedController))
-	r.Handle("GET "+config.Webroot+"mailpit.svg", middleWareFunc(embedController))
-	r.Handle("GET "+config.Webroot+"notification.png", middleWareFunc(embedController))
+	r.Handle("GET "+config.Webroot+"favicon.ico", publicRoute(embedController))
+	r.Handle("GET "+config.Webroot+"favicon.svg", publicRoute(embedController))
+	r.Handle("GET "+config.Webroot+"mailpit.svg", publicRoute(embedController))
+	r.Handle("GET "+config.Webroot+"notification.png", publicRoute(embedController))
+
+	// account sign-in & sign-out
+	registerAccountRoutes(r)
 
 	// redirect to webroot if no trailing slash
 	if config.Webroot != "/" {
@@ -206,7 +212,7 @@ func listenLimited(network, address string) (net.Listener, error) {
 // case, whereas a LAN-reachable listener is the shape most likely to be hit
 // in practice and is worth flagging explicitly.
 func warnIfExposedWithoutHostProtection() {
-	if AllowedHosts != "" || auth.UICredentials != nil {
+	if AllowedHosts != "" || auth.UICredentials != nil || accounts.Enabled() {
 		return
 	}
 	if _, _, isSocket := tools.UnixSocket(config.HTTPListen); isSocket {
@@ -370,16 +376,30 @@ func middleWareFunc(fn http.HandlerFunc) http.HandlerFunc {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, PUT, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "*")
+			allowHeaders := "*"
+			if accounts.Enabled() {
+				// the wildcard does not include Authorization, which access tokens are sent in
+				allowHeaders = "Authorization, *"
+			}
+			w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
 		}
 
-		// Check basic authentication headers if configured.
+		// Check authentication, with accounts if enabled, else basic authentication if configured.
 		// OPTIONS requests are skipped if CORS is enabled, since browsers omit credentials for preflight checks.
 		// skipUIAuthKey in the request context allows sendAPIAuthMiddleware to bypass UI auth
 		// for a specific request without touching the global auth.UICredentials pointer.
 		skipUIAuth, _ := r.Context().Value(skipUIAuthKey).(bool)
+		isPublic, _ := r.Context().Value(publicRouteKey).(bool)
 		isCORSOptionsRequest := AccessControlAllowOrigin != "" && r.Method == http.MethodOptions
-		if !skipUIAuth && !isCORSOptionsRequest && auth.UICredentials != nil {
+		if accounts.Enabled() {
+			// the send API has no authentication of its own with accounts, so skipUIAuth does not apply
+			if !isPublic && !isCORSOptionsRequest {
+				var ok bool
+				if r, ok = authorizeAccount(w, r); !ok {
+					return
+				}
+			}
+		} else if !skipUIAuth && !isCORSOptionsRequest && auth.UICredentials != nil {
 			user, pass, ok := r.BasicAuth()
 
 			if !ok {

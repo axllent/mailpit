@@ -34,6 +34,10 @@ export const mailbox = reactive({
 	skipConfirmations: false, // skip modal confirmations for "Delete all" & "mark all read"
 	appInfo: {}, // application information
 	uiConfig: {}, // configuration for UI
+	// whether the signed in account may only view, always false without accounts
+	get readOnly() {
+		return !!this.uiConfig.Account?.Enabled && this.uiConfig.Account.Role !== "admin";
+	},
 	lastMessage: false, // return scrolling
 	defaultReleaseAddresses: storageToStringArray("mp-default-release-addresses"), // default release addresses for released messages
 

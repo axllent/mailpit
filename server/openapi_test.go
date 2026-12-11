@@ -7,8 +7,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/axllent/mailpit/internal/accounts"
 	"github.com/axllent/mailpit/server/apiv1"
 )
 
@@ -24,6 +26,9 @@ func TestAPIRoutesAreRegistered(t *testing.T) {
 
 	config.EnableSpamAssassin = "127.0.0.1:783"
 	config.EnableRspamd = "127.0.0.1:11334"
+
+	accounts.Enable(fakeDirectory{}, time.Hour)
+	t.Cleanup(accounts.Disable)
 
 	// documented here, registered by the web UI's own handlers
 	registeredElsewhere := map[string]bool{"GET /view/{id}.html": true, "GET /view/{id}.txt": true}

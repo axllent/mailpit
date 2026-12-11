@@ -497,12 +497,17 @@ export default {
 				<i class="bi bi-arrow-return-left"></i>
 				<span class="ms-2 d-none d-lg-inline">Back</span>
 			</button>
-			<button class="btn btn-outline-light me-1 me-sm-2" title="Mark unread" @click="toggleRead()">
+			<button
+				v-if="!mailbox.readOnly"
+				class="btn btn-outline-light me-1 me-sm-2"
+				title="Mark unread"
+				@click="toggleRead()"
+			>
 				<i class="bi bi-eye-slash me-md-2" :class="isRead ? 'bi-eye-slash' : 'bi-eye'"></i>
 				<span class="d-none d-md-inline">Mark <template v-if="isRead">un</template>read</span>
 			</button>
 			<button
-				v-if="mailbox.uiConfig.MessageRelay && mailbox.uiConfig.MessageRelay.Enabled"
+				v-if="!mailbox.readOnly && mailbox.uiConfig.MessageRelay && mailbox.uiConfig.MessageRelay.Enabled"
 				class="btn btn-outline-light me-1 me-sm-2"
 				title="Release message"
 				@click="initReleaseModal()"
@@ -510,7 +515,12 @@ export default {
 				<i class="bi bi-send me-md-2"></i>
 				<span class="d-none d-md-inline">Release</span>
 			</button>
-			<button class="btn btn-outline-light me-1 me-sm-2" title="Delete message" @click="deleteMessage()">
+			<button
+				v-if="!mailbox.readOnly"
+				class="btn btn-outline-light me-1 me-sm-2"
+				title="Delete message"
+				@click="deleteMessage()"
+			>
 				<i class="bi bi-trash-fill me-md-2"></i>
 				<span class="d-none d-md-inline">Delete</span>
 			</button>

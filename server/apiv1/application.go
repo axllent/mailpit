@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/axllent/mailpit/internal/accounts"
 	"github.com/axllent/mailpit/internal/smtpd/chaos"
 	"github.com/axllent/mailpit/internal/stats"
 )
@@ -79,10 +80,31 @@ type WebUIConfiguration struct {
 	// Whether the delete button should be hidden
 	// example: false
 	HideDeleteAllButton bool
+
+	// The signed in account
+	Account WebUIAccount
+}
+
+// WebUIAccount is the account of the web UI user.
+//
+// openapi:model WebUIAccount
+type WebUIAccount struct {
+	// Whether accounts are enabled, if not then the other fields are empty
+	// example: true
+	Enabled bool
+	// Username
+	// example: jsmith
+	Username string
+	// Name of the user
+	// example: Jane Smith
+	DisplayName string
+	// Either "readonly" or "admin"
+	// example: admin
+	Role string
 }
 
 // WebUIConfig returns configuration settings for the web UI.
-func WebUIConfig(w http.ResponseWriter, _ *http.Request) {
+func WebUIConfig(w http.ResponseWriter, r *http.Request) {
 	conf := WebUIConfiguration{}
 
 	conf.Label = config.Label
@@ -104,6 +126,15 @@ func WebUIConfig(w http.ResponseWriter, _ *http.Request) {
 	conf.ChaosEnabled = chaos.Enabled
 	conf.DuplicatesIgnored = config.IgnoreDuplicateIDs
 	conf.HideDeleteAllButton = config.HideDeleteAllButton
+
+	if identity, ok := accounts.FromContext(r.Context()); ok {
+		conf.Account = WebUIAccount{
+			Enabled:     true,
+			Username:    identity.Username,
+			DisplayName: identity.DisplayName,
+			Role:        string(identity.Role),
+		}
+	}
 
 	w.Header().Add("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(conf); err != nil {

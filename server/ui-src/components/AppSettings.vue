@@ -141,7 +141,11 @@ export default {
 								Message release
 							</button>
 						</li>
-						<li v-if="mailbox.uiConfig.ChaosEnabled" class="nav-item" role="presentation">
+						<li
+							v-if="mailbox.uiConfig.ChaosEnabled && !mailbox.readOnly"
+							class="nav-item"
+							role="presentation"
+						>
 							<button
 								id="chaos-tab"
 								class="nav-link"
@@ -324,7 +328,7 @@ export default {
 						</div>
 
 						<div
-							v-if="mailbox.uiConfig.ChaosEnabled"
+							v-if="mailbox.uiConfig.ChaosEnabled && !mailbox.readOnly"
 							id="chaos-tab-pane"
 							class="tab-pane fade"
 							role="tabpanel"

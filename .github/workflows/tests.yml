@@ -45,6 +45,7 @@ jobs:
         go test -v \
           ./cmd \
           ./config \
+          ./internal/accounts \
           ./internal/auth \
           ./internal/connlimit \
           ./internal/dump \

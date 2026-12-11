@@ -1,5 +1,6 @@
 <script>
 import CommonMixins from "../mixins/CommonMixins";
+import axios from "axios";
 import { Toast } from "bootstrap";
 import { mailbox } from "../stores/mailbox";
 import { pagination } from "../stores/pagination";
@@ -130,6 +131,11 @@ export default {
 			};
 
 			ws.onclose = () => {
+				// the server closes the socket when an account session ends, any request finds that out
+				if (mailbox.uiConfig.Account?.Enabled) {
+					axios.get(this.resolve("/api/v1/webui")).catch(() => {});
+				}
+
 				if (this.socketLastConnection === 0) {
 					// connection failed immediately after connecting to Mailpit implies proxy websockets aren't configured
 					console.log("Unable to connect to websocket, disabling websocket support");

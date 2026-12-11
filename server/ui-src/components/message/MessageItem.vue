@@ -468,25 +468,33 @@ export default {
 						<tr class="small">
 							<th>Tags</th>
 							<td data-testid="message-tags">
-								<select
-									v-model="messageTags"
-									class="form-select small tag-selector"
-									multiple
-									data-full-width="false"
-									data-suggestions-threshold="1"
-									data-allow-new="true"
-									data-clear-end="true"
-									data-allow-clear="true"
-									data-placeholder="Add tags..."
-									data-badge-style="secondary"
-									data-regex="^([a-zA-Z0-9\-\ \_\.@]){1,100}$"
-									data-separator="|,|"
-								>
-									<option value="">Type a tag...</option>
-									<!-- you need at least one option with the placeholder -->
-									<option v-for="t in availableTags" :key="t" :value="t">{{ t }}</option>
-								</select>
-								<div class="invalid-feedback">Invalid tag name</div>
+								<template v-if="mailbox.readOnly">
+									<span v-for="t in message.Tags" :key="t" class="badge text-bg-secondary me-1">
+										{{ t }}
+									</span>
+								</template>
+								<!-- the tag input adds its own elements, so is removed together with this container -->
+								<div v-else>
+									<select
+										v-model="messageTags"
+										class="form-select small tag-selector"
+										multiple
+										data-full-width="false"
+										data-suggestions-threshold="1"
+										data-allow-new="true"
+										data-clear-end="true"
+										data-allow-clear="true"
+										data-placeholder="Add tags..."
+										data-badge-style="secondary"
+										data-regex="^([a-zA-Z0-9\-\ \_\.@]){1,100}$"
+										data-separator="|,|"
+									>
+										<option value="">Type a tag...</option>
+										<!-- you need at least one option with the placeholder -->
+										<option v-for="t in availableTags" :key="t" :value="t">{{ t }}</option>
+									</select>
+									<div class="invalid-feedback">Invalid tag name</div>
+								</div>
 							</td>
 						</tr>
 

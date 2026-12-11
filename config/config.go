@@ -85,6 +85,23 @@ var (
 	// UIAuthFile for UI & API authentication
 	UIAuthFile string
 
+	// LDAPURL of an Active Directory domain controller, which enables accounts for the web UI
+	LDAPURL string
+	// LDAPStartTLS upgrades an ldap:// connection to TLS
+	LDAPStartTLS bool
+	// LDAPCAFile is an optional file of certificate authorities to verify the domain controller with
+	LDAPCAFile string
+	// LDAPBaseDN is where users are searched for
+	LDAPBaseDN string
+	// LDAPDomain is the DNS name of the domain
+	LDAPDomain string
+	// LDAPAdminGroup is the DN of the group whose members are administrators
+	LDAPAdminGroup string
+	// LDAPUserGroup is the DN of the group whose members have read-only access
+	LDAPUserGroup string
+	// LDAPSessionLifetime is how long a web UI sign-in lasts
+	LDAPSessionLifetime string
+
 	// EnvErrors holds errors from invalid settings supplied via environment variables, reported by VerifyConfig
 	EnvErrors []error
 
@@ -427,6 +444,10 @@ func VerifyConfig() error {
 
 	if SendAPIAuthAcceptAny && auth.UICredentials != nil {
 		logger.Log().Info("[send-api] disabling authentication")
+	}
+
+	if err := verifyAccounts(); err != nil {
+		return err
 	}
 
 	// Prometheus configuration validation

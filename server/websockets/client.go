@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/axllent/mailpit/internal/accounts"
 	"github.com/axllent/mailpit/internal/auth"
 	"github.com/axllent/mailpit/internal/logger"
 	"github.com/gorilla/websocket"
@@ -68,6 +69,14 @@ type Client struct {
 
 	// Buffered channel of outbound messages.
 	send chan *websocket.PreparedMessage
+
+	// stillValid, if set, returns whether the account session or token which opened the connection is still valid.
+	stillValid func() bool
+}
+
+// expired returns whether the connection must be closed because its sign-in has ended.
+func (c *Client) expired() bool {
+	return c.stillValid != nil && !c.stillValid()
 }
 
 // ReadPump is used here solely to monitor the connection, not to actually receive messages.
@@ -110,10 +119,18 @@ func (c *Client) writePump() {
 				return
 			}
 
+			if c.expired() {
+				return
+			}
+
 			if err := c.conn.WritePreparedMessage(message); err != nil {
 				return
 			}
 		case <-ticker.C:
+			if c.expired() {
+				return
+			}
+
 			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if err := c.conn.WriteMessage(websocket.PingMessage, []byte{}); err != nil {
 				return
@@ -124,7 +141,15 @@ func (c *Client) writePump() {
 
 // ServeWs handles websocket requests from the peer.
 func ServeWs(hub *Hub, w http.ResponseWriter, r *http.Request) {
-	if auth.UICredentials != nil {
+	// with accounts the request has been authenticated by the server, which puts the identity in the context
+	identity, signedIn := accounts.FromContext(r.Context())
+
+	if accounts.Enabled() {
+		if !signedIn {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+	} else if auth.UICredentials != nil {
 		user, pass, ok := r.BasicAuth()
 
 		if !ok {
@@ -146,7 +171,7 @@ func ServeWs(hub *Hub, w http.ResponseWriter, r *http.Request) {
 
 	conn.SetReadLimit(maxClientMessageSize)
 
-	client := &Client{hub: hub, conn: conn, send: make(chan *websocket.PreparedMessage, 256)}
+	client := &Client{hub: hub, conn: conn, send: make(chan *websocket.PreparedMessage, 256), stillValid: identity.StillValid}
 	client.hub.register <- client
 
 	// Allow collection of memory referenced by the caller by doing all work in new goroutines.

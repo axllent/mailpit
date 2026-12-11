@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/axllent/mailpit/internal/accounts"
 	"github.com/axllent/mailpit/internal/smtpd"
 	"github.com/axllent/mailpit/internal/tools"
 	"github.com/jhillyerd/enmime/v2"
@@ -83,7 +84,10 @@ func SendMessageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var httpAuthUser *string
-	if user, _, ok := r.BasicAuth(); ok {
+	if identity, ok := accounts.FromContext(r.Context()); ok {
+		// the username of the account, or the name of the access token
+		httpAuthUser = &identity.Username
+	} else if user, _, ok := r.BasicAuth(); ok {
 		httpAuthUser = &user
 	}
 
