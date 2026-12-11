@@ -115,6 +115,10 @@ var (
 	//
 	SMTPRequireTLS bool
 
+	// SMTPTLSSessionTickets sends TLS session tickets to SMTP clients so they can resume TLS sessions
+	// (off by default, see internal/smtpd/main.go)
+	SMTPTLSSessionTickets bool
+
 	// SMTPAuthFile for SMTP authentication
 	SMTPAuthFile string
 

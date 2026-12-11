@@ -824,6 +824,50 @@ func TestCmdSTARTTLSSuccess(t *testing.T) {
 	_ = tlsConn.Close()
 }
 
+// ticketCache is a client session cache which counts the session tickets the server sent.
+type ticketCache struct {
+	tickets int
+}
+
+func (c *ticketCache) Get(string) (*tls.ClientSessionState, bool) { return nil, false }
+
+func (c *ticketCache) Put(_ string, cs *tls.ClientSessionState) {
+	if cs != nil {
+		c.tickets++
+	}
+}
+
+// SessionTicketsDisabled controls whether a STARTTLS session gets a TLS session ticket. Mailpit disables
+// them unless --smtp-tls-session-tickets is set, as some clients abort a TLS 1.3 handshake when the ticket
+// arrives with the server's Finished message (#785).
+func TestCmdSTARTTLSSessionTickets(t *testing.T) {
+	for _, disabled := range []bool{true, false} {
+		server := &Server{TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, SessionTicketsDisabled: disabled}}
+		conn := newConn(t, server)
+		cmdCode(t, conn, "EHLO host.example.com", "250")
+		cmdCode(t, conn, "STARTTLS", "220")
+
+		cache := &ticketCache{}
+		tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, ClientSessionCache: cache}) // #nosec
+		if err := tlsConn.Handshake(); err != nil {
+			t.Fatalf("Failed to perform TLS handshake: %v", err)
+		}
+
+		// The client reads the ticket with the reply to the next command.
+		cmdCode(t, tlsConn, "EHLO host.example.com", "250")
+
+		if disabled && cache.tickets != 0 {
+			t.Errorf("Expected no session tickets when disabled, got %d", cache.tickets)
+		}
+		if !disabled && cache.tickets == 0 {
+			t.Errorf("Expected a session ticket when enabled, got none")
+		}
+
+		cmdCode(t, tlsConn, "QUIT", "221")
+		_ = tlsConn.Close()
+	}
+}
+
 func TestCmdSTARTTLSRequired(t *testing.T) {
 	tests := []struct {
 		cmd        string
