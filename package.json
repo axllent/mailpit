@@ -30,7 +30,7 @@
     "timezones-list": "^3.0.3",
     "vue": "^3.2.13",
     "vue-css-donut-chart": "^2.0.0",
-    "vue-router": "^5.0.4"
+    "vue-router": "^5.6.1"
   },
   "devDependencies": {
     "@eslint/compat": "^2.0.2",
