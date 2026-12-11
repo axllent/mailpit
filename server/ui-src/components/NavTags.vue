@@ -3,6 +3,12 @@ import CommonMixins from "../mixins/CommonMixins";
 import { mailbox } from "../stores/mailbox";
 import { pagination } from "../stores/pagination";
 
+function tagSearchPattern(tag, includeNegated = false) {
+	const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const value = tag.includes(" ") ? `"${escaped}"` : `(?:"${escaped}"|${escaped})`;
+	return new RegExp(`(^|\\s)${includeNegated ? "[!-]?" : ""}tag:${value}(?=\\s|$)`, "i");
+}
+
 export default {
 	mixins: [CommonMixins],
 
@@ -22,8 +28,7 @@ export default {
 				return false;
 			}
 
-			const re = new RegExp(`(^|\\s)tag:("${tag}"|${tag}\\b)`, "i");
-			return query.match(re);
+			return tagSearchPattern(tag).test(query);
 		},
 
 		// toggle a tag search in the search URL, add or remove it accordingly
@@ -33,11 +38,10 @@ export default {
 			const urlParams = new URLSearchParams(window.location.search);
 			let query = urlParams.get("q") ? urlParams.get("q") : "";
 
-			const re = new RegExp(`(^|\\s)((-|\\!)?tag:"?${tag}"?)($|\\s)`, "i");
+			const re = tagSearchPattern(tag, true);
 
-			if (query.match(re)) {
-				// remove is exists
-				query = query.replace(re, "$1$4");
+			if (re.test(query)) {
+				query = query.replace(re, "$1");
 			} else {
 				// add to query
 				if (tag.match(/ /)) {
