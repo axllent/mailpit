@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -738,9 +740,8 @@ func TestCmdSTARTTLSFailure(t *testing.T) {
 	_ = tlsConn.Close()
 }
 
-// Utility function to make a valid TLS certificate for use by the server.
-func makeCertificate() tls.Certificate {
-	const certPEM = `
+// A valid TLS certificate and key for use by the server.
+const testCertPEM = `
 -----BEGIN CERTIFICATE-----
 MIID9DCCAtygAwIBAgIJAIX/1sxuqZKrMA0GCSqGSIb3DQEBCwUAMFkxCzAJBgNV
 BAYTAkFVMRMwEQYDVQQIEwpTb21lLVN0YXRlMSEwHwYDVQQKExhJbnRlcm5ldCBX
@@ -765,7 +766,8 @@ gOzjEm9bw15Hgqqs0P4CSy7jcelWA285DJ7IG1qdPGhAKxT4/UuDin8L/u2oeYWH
 F414wVQibsZyZp8cqwR/OinvxloPkPVnf163jPRtftuqezEY8Nyj83O5u5sC1Azs
 X/Gm54QNk6w=
 -----END CERTIFICATE-----`
-	const keyPEM = `
+
+const testKeyPEM = `
 -----BEGIN RSA PRIVATE KEY-----
 MIIEowIBAAKCAQEAs7hdVjkrD141uWoF6cLTdbPqp6YsXDzMsM2t6G+Ni4k+flZX
 C/Ms0/7dLTaKpAP5jWS+zOoMhktB2NYuIRl23F96bIiv5F48gxyWdx4ZgXHdmCDm
@@ -794,7 +796,9 @@ twPDHLBcUNhHJx6JWTR6BxI5DZoIA1tcKHtdO5smjLWNSKhXTsKWee2aNkZJkNIW
 TDHSaTMOxVUEzpx84xClf561BTiTgzQy2MULpg3AK0Cv9l0+Yrvz
 -----END RSA PRIVATE KEY-----`
 
-	cert, _ := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+// Utility function to make a valid TLS certificate for use by the server.
+func makeCertificate() tls.Certificate {
+	cert, _ := tls.X509KeyPair([]byte(testCertPEM), []byte(testKeyPEM))
 	return cert
 }
 
@@ -837,12 +841,30 @@ func (c *ticketCache) Put(_ string, cs *tls.ClientSessionState) {
 	}
 }
 
-// SessionTicketsDisabled controls whether a STARTTLS session gets a TLS session ticket. Mailpit disables
-// them unless --smtp-tls-session-tickets is set, as some clients abort a TLS 1.3 handshake when the ticket
-// arrives with the server's Finished message (#785).
+// ConfigureTLS disables TLS session tickets, as some clients abort a TLS 1.3 handshake when the ticket
+// arrives with the server's Finished message (#785). The server is configured with ConfigureTLS, as Mailpit
+// does, so this tests the default rather than Go's handling of SessionTicketsDisabled. The control enables
+// tickets the way --smtp-tls-session-tickets does, and must get one.
 func TestCmdSTARTTLSSessionTickets(t *testing.T) {
-	for _, disabled := range []bool{true, false} {
-		server := &Server{TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, SessionTicketsDisabled: disabled}}
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "cert.pem")
+	keyFile := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certFile, []byte(testCertPEM), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, []byte(testKeyPEM), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, enabled := range []bool{false, true} {
+		server := &Server{}
+		if err := server.ConfigureTLS(certFile, keyFile); err != nil {
+			t.Fatalf("ConfigureTLS: %v", err)
+		}
+		if enabled {
+			server.TLSConfig.SessionTicketsDisabled = false
+		}
+
 		conn := newConn(t, server)
 		cmdCode(t, conn, "EHLO host.example.com", "250")
 		cmdCode(t, conn, "STARTTLS", "220")
@@ -856,10 +878,10 @@ func TestCmdSTARTTLSSessionTickets(t *testing.T) {
 		// The client reads the ticket with the reply to the next command.
 		cmdCode(t, tlsConn, "EHLO host.example.com", "250")
 
-		if disabled && cache.tickets != 0 {
-			t.Errorf("Expected no session tickets when disabled, got %d", cache.tickets)
+		if !enabled && cache.tickets != 0 {
+			t.Errorf("Expected no session tickets by default, got %d", cache.tickets)
 		}
-		if !disabled && cache.tickets == 0 {
+		if enabled && cache.tickets == 0 {
 			t.Errorf("Expected a session ticket when enabled, got none")
 		}
 

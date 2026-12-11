@@ -249,12 +249,17 @@ func (srv *Server) reverseLookup(ip string) string {
 }
 
 // ConfigureTLS creates a TLS configuration from certificate and key files.
+//
+// TLS session tickets are disabled. Go's TLS 1.3 server sends a session ticket in the same flight as its Finished
+// message, before it has received the client's Finished (RFC 8446 section 4.6.1 allows this). Some clients (such as
+// Microsoft's outbound mail servers) abort the handshake when it does, then deliver the message without TLS (#785).
+// See https://github.com/golang/go/issues/70232. Set TLSConfig.SessionTicketsDisabled to false to send them.
 func (srv *Server) ConfigureTLS(certFile string, keyFile string) error {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		return err
 	}
-	srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}} // #nosec
+	srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, SessionTicketsDisabled: true} // #nosec
 	return nil
 }
 

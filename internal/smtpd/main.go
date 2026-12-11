@@ -370,11 +370,10 @@ func listenAndServe(addr string, handler MsgIDHandler, authHandler AuthHandler) 
 		if err := srv.ConfigureTLS(config.SMTPTLSCert, config.SMTPTLSKey); err != nil {
 			return err
 		}
-		// Go's TLS 1.3 server sends a session ticket in the same flight as its Finished message, before it has
-		// received the client's Finished (RFC 8446 section 4.6.1 allows this). Some clients (such as Microsoft's
-		// outbound mail servers) abort the handshake when it does, then deliver the message without TLS, so
-		// tickets are off unless enabled. See https://github.com/golang/go/issues/70232
-		srv.TLSConfig.SessionTicketsDisabled = !config.SMTPTLSSessionTickets
+		// ConfigureTLS disables session tickets, see there for why
+		if config.SMTPTLSSessionTickets {
+			srv.TLSConfig.SessionTicketsDisabled = false
+		}
 	}
 
 	if isSocket {
