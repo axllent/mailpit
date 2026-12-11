@@ -2,6 +2,29 @@
 
 Notable changes to Mailpit will be documented in this file.
 
+## [v1.35.0]
+
+### Feature
+- Add Markdown export to HTML Check tab ([#784](https://github.com/axllent/mailpit/issues/784))
+- Record TLS and authentication in the Received header ([#785](https://github.com/axllent/mailpit/issues/785))
+
+### Chore
+- Prune messages in batches of 250 per transaction ([#783](https://github.com/axllent/mailpit/issues/783))
+- Update Go dependencies
+- Update node dependencies
+- Update Github Actions dependencies
+
+### Fix
+- Resume WebSocket search refreshes after a failed request ([#782](https://github.com/axllent/mailpit/issues/782))
+- Refuse form submissions to the API and from the rendered email HTML
+- Refuse a second MAIL while an SMTP transaction is open ([#787](https://github.com/axllent/mailpit/issues/787))
+- Correct sidebar tag matching ([#796](https://github.com/axllent/mailpit/issues/796))
+- Do not send TLS session tickets to SMTP clients by default ([#786](https://github.com/axllent/mailpit/issues/786))
+
+### Test
+- Check that TLS session tickets are disabled by default ([#785](https://github.com/axllent/mailpit/issues/785))
+
+
 ## [v1.34.1]
 
 ### Security
