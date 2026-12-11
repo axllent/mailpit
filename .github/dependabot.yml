@@ -8,16 +8,16 @@ updates:
   - package-ecosystem: "gomod"
     directory: "/" # Location of package manifests
     schedule:
-      interval: "biannually"
+      interval: "semiannually"
   - package-ecosystem: "github-actions"
     directory: "/" # Location of package manifests
     schedule:
-      interval: "biannually"
+      interval: "semiannually"
   - package-ecosystem: "docker"
     directory: "/" # Location of package manifests
     schedule:
-      interval: "biannually"
+      interval: "semiannually"
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
-      interval: "biannually"
+      interval: "semiannually"
