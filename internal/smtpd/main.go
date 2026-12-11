@@ -370,6 +370,10 @@ func listenAndServe(addr string, handler MsgIDHandler, authHandler AuthHandler) 
 		if err := srv.ConfigureTLS(config.SMTPTLSCert, config.SMTPTLSKey); err != nil {
 			return err
 		}
+		// ConfigureTLS disables session tickets, see there for why
+		if config.SMTPTLSSessionTickets {
+			srv.TLSConfig.SessionTicketsDisabled = false
+		}
 	}
 
 	if isSocket {

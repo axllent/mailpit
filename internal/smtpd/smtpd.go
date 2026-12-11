@@ -21,6 +21,10 @@
 //     all rejected and dropped is acknowledged, and nothing more).
 //   - XCLIENT arguments which are not name=value are ignored.
 //   - The Received header is only made for a message which is passed on, and its date has no padded day.
+//   - The "with" clause of the Received header is SMTP, ESMTP, ESMTPS, ESMTPA or ESMTPSA as per RFC 3848, rather
+//     than always SMTP, so a message records whether it arrived over TLS and from an authenticated client (#785).
+//   - TLS session tickets are not sent unless --smtp-tls-session-tickets is set, as some clients (Microsoft's outbound
+//     mail servers) abort a TLS 1.3 handshake when the ticket comes with the server's Finished message (#785).
 //
 // Limits and robustness
 //   - A command line is at most 2048 bytes (GHSA-w878-pj84-3j5v).
@@ -245,12 +249,17 @@ func (srv *Server) reverseLookup(ip string) string {
 }
 
 // ConfigureTLS creates a TLS configuration from certificate and key files.
+//
+// TLS session tickets are disabled. Go's TLS 1.3 server sends a session ticket in the same flight as its Finished
+// message, before it has received the client's Finished (RFC 8446 section 4.6.1 allows this). Some clients (such as
+// Microsoft's outbound mail servers) abort the handshake when it does, then deliver the message without TLS (#785).
+// See https://github.com/golang/go/issues/70232. Set TLSConfig.SessionTicketsDisabled to false to send them.
 func (srv *Server) ConfigureTLS(certFile string, keyFile string) error {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		return err
 	}
-	srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}} // #nosec
+	srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, SessionTicketsDisabled: true} // #nosec
 	return nil
 }
 
@@ -404,6 +413,7 @@ type session struct {
 	remoteHostCh  chan string // Result of the reverse DNS lookup which is still running, nil if there is none
 	remoteHostBy  time.Time   // When the lookup which is running gives up
 	remoteName    string      // Remote hostname as supplied with EHLO
+	esmtp         bool        // The client greeted with EHLO rather than HELO
 	xClient       string      // Information string as supplied with XCLIENT
 	xClientADDR   string      // Information string as supplied with XCLIENT ADDR
 	xClientNAME   string      // Information string as supplied with XCLIENT NAME
@@ -623,6 +633,7 @@ loop:
 		switch verb {
 		case "HELO":
 			s.remoteName = args
+			s.esmtp = false
 			s.writef("250 %s greets %s", s.srv.Hostname, s.remoteName)
 
 			// RFC 2821 section 4.1.4 specifies that EHLO has the same effect as RSET, so reset for HELO too.
@@ -633,6 +644,7 @@ loop:
 			hasRejectedRecipients = false
 		case "EHLO":
 			s.remoteName = args
+			s.esmtp = true
 			s.writef("%s", s.makeEHLOResponse())
 
 			// RFC 2821 section 4.1.4 specifies that EHLO has the same effect as RSET.
@@ -654,17 +666,19 @@ loop:
 				s.writef("503 5.5.1 Bad sequence of commands (HELO/EHLO required before MAIL)")
 				break
 			}
-			if to != nil {
+			// MAIL must not be sent while a transaction is open (RFC 5321 section 4.1.4). The transaction is open
+			// from an accepted MAIL until DATA, RSET, HELO/EHLO or STARTTLS, whether or not any RCPT has been
+			// accepted. It used to be refused only once a recipient had been accepted, so a second MAIL before
+			// that (or after a refused RCPT) silently replaced the sender. A refused MAIL leaves the open
+			// transaction as it was.
+			if gotFROM {
 				s.writef("503 5.5.1 Bad sequence of commands (RSET/HELO/EHLO required before MAIL)")
 				break
 			}
 
-			// A MAIL command starts a new transaction, so nothing of the one before it is kept. If this one is
-			// refused there is none, and RCPT and DATA are not allowed (they used to go on with the earlier sender).
-			from = ""
-			gotFROM = false
-			to = nil
-			hasRejectedRecipients = false
+			// No transaction is open here. If this MAIL is refused there is still none, and RCPT and DATA are not
+			// allowed.
+			resetTransaction()
 
 			match, err := extractAndValidateAddress(mailFromRE, args)
 			if match == nil {
@@ -1237,9 +1251,28 @@ func (s *session) makeHeaders(to []string) []byte {
 
 	now := time.Now().Format("Mon, 2 Jan 2006 15:04:05 -0700 (MST)")
 	fmt.Fprintf(&buffer, "Received: from %s (%s [%s])\r\n", s.remoteName, s.remoteHost, s.remoteIP)
-	fmt.Fprintf(&buffer, "        by %s (%s) with SMTP\r\n", s.srv.Hostname, s.srv.AppName)
+	fmt.Fprintf(&buffer, "        by %s (%s) with %s\r\n", s.srv.Hostname, s.srv.AppName, s.withProtocol())
 	fmt.Fprintf(&buffer, "        for <%s>; %s\r\n", to[0], now)
 	return buffer.Bytes()
+}
+
+// withProtocol returns the protocol type for the "with" clause of the Received header as per RFC 3848,
+// so a message records whether it arrived over TLS (ESMTPS) and from an authenticated client (ESMTPA).
+// A client which greeted with HELO uses plain SMTP, which has no TLS or AUTH extensions to record.
+func (s *session) withProtocol() string {
+	if !s.esmtp {
+		return "SMTP"
+	}
+
+	p := "ESMTP"
+	if s.tls {
+		p += "S"
+	}
+	if s.authenticated {
+		p += "A"
+	}
+
+	return p
 }
 
 // Determine allowed authentication mechanisms.

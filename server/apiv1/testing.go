@@ -80,8 +80,29 @@ func GetMessageHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The HTML of an email is shown as a document of this origin, so it must not be able to submit a form
+	// (to this API, for example): form-action does not fall back to default-src. Scripts are already
+	// refused, as script-src is a nonce which the HTML can not know (except for the one added by embed=1).
+	w.Header().Set("Content-Security-Policy", withFormActionNone(w.Header().Get("Content-Security-Policy")))
 	w.Header().Add("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(htmlStr)) // #nosec G705 -- intentionally renders stored email HTML for UI integration testing
+}
+
+// withFormActionNone returns the Content-Security-Policy with form-action 'none' added (a form-action it
+// already has is replaced, as the first one of a directive is the one which is used).
+func withFormActionNone(csp string) string {
+	directives := []string{}
+
+	for _, d := range strings.Split(csp, ";") {
+		d = strings.TrimSpace(d)
+		if d == "" || strings.EqualFold(strings.Fields(d)[0], "form-action") {
+			continue
+		}
+
+		directives = append(directives, d)
+	}
+
+	return strings.Join(append(directives, "form-action 'none'"), "; ")
 }
 
 // embedLinks adds target="_blank" and rel="noreferrer noopener" to the links of the HTML, and the script which

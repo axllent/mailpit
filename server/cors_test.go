@@ -467,3 +467,39 @@ func TestMiddlewareRejectsRebindingHost(t *testing.T) {
 		makeReq("localhost:8025", "http://localhost:8025"),
 		http.StatusOK)
 }
+
+// A form submitted from a page is a navigation, and the API refuses it (the handlers decode JSON whatever the
+// Content-Type is, so a "text/plain" form could otherwise release a message). The controls are the same
+// request as fetch() makes it, one without the header (curl and scripts), and a plain GET navigation.
+func TestMiddlewareRefusesFormNavigationToAPI(t *testing.T) {
+	origWebroot := config.Webroot
+	defer func() { config.Webroot = origWebroot }()
+	config.Webroot = "/"
+
+	run := func(name, method, path, mode string, wantStatus int) {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(method, path, nil)
+			if mode != "" {
+				req.Header.Set("Sec-Fetch-Mode", mode)
+			}
+			w := httptest.NewRecorder()
+			middleWareFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			})(w, req)
+			if w.Code != wantStatus {
+				t.Errorf("expected HTTP %d, got %d", wantStatus, w.Code)
+			}
+		})
+	}
+
+	release := "/api/v1/message/latest/release?query=subject%3Asecret"
+	run("form POST navigation", http.MethodPost, release, "navigate", http.StatusForbidden)
+	run("form POST navigation, other case", http.MethodPost, release, "Navigate", http.StatusForbidden)
+	run("send form navigation", http.MethodPost, "/api/v1/send", "navigate", http.StatusForbidden)
+	run("form POST navigation in an iframe", http.MethodPost, release, "nested-navigate", http.StatusForbidden)
+	run("fetch() POST", http.MethodPost, release, "cors", http.StatusOK)
+	run("same-origin fetch() POST", http.MethodPost, release, "same-origin", http.StatusOK)
+	run("curl POST (no header)", http.MethodPost, release, "", http.StatusOK)
+	run("GET navigation to the API", http.MethodGet, "/api/v1/messages", "navigate", http.StatusOK)
+	run("POST navigation outside the API", http.MethodPost, "/somewhere", "navigate", http.StatusOK)
+}
