@@ -163,7 +163,7 @@ func TestHasAssetCaseInsensitive(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := hasAsset(id, tc.url)
+			got, err := hasAsset(t.Context(), id, tc.url)
 			if err != nil {
 				t.Fatalf("hasAsset returned error: %v", err)
 			}
@@ -179,7 +179,7 @@ func TestRewriteCSSProxyQueryEncoding(t *testing.T) {
 	const asset = "https://example.test/~asset.png"
 	seedAssets(id)
 
-	css := string(rewriteCSS(id, "https://example.test/style.css", []byte("url("+asset+")")))
+	css := mustRewriteCSS(t, id, "https://example.test/style.css", "url("+asset+")")
 	proxyURL, err := url.Parse(strings.TrimSuffix(strings.TrimPrefix(css, "url("), ")"))
 	if err != nil {
 		t.Fatal(err)

@@ -34,6 +34,7 @@ jobs:
             ./internal/htmlcheck \
             ./internal/linkcheck \
             ./internal/logger \
+            ./internal/mimeparser \
             ./internal/openapi \
             ./internal/pop3 \
             ./internal/prometheus \

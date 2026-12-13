@@ -1,4 +1,4 @@
-// Package mimeparser provides the shared enmime parser used by Mailpit.
+// Package mimeparser provides the message parser used by Mailpit, which parses with enmime.
 //
 // Go's mime.ParseMediaType silently drops RFC 2231 extended parameters (such as
 // filename*=iso-8859-1”Cl%E9a.pdf) unless their charset is utf-8 or us-ascii. This package
@@ -7,6 +7,7 @@ package mimeparser
 
 import (
 	"bytes"
+	"io"
 	"maps"
 	"net/url"
 	"sort"
@@ -19,14 +20,61 @@ import (
 	"golang.org/x/text/encoding/ianaindex"
 )
 
-// New returns an enmime parser with Mailpit's options and RFC 2231 charset support.
+// MaxBoundaries is the most different multipart boundaries of a message which are parsed as multipart. A
+// multipart part inside another is read through the boundary reader of each part around it, so the time a
+// message takes to parse is its size times how deeply its parts are nested (a 10 MB message nested 480 deep
+// took 57 seconds), and the ID of a part is as long as its depth. A part can only be nested in one with a
+// different boundary (one with the same boundary as a part around it can not have parts of its own), so this
+// also limits how deep they are. Real messages have up to about three.
+const MaxBoundaries = 10
+
+// Parser parses messages with Mailpit's options. Unlike an enmime parser it can be shared, as each message
+// is parsed with a parser of its own: what is limited by MaxBoundaries is counted for each message.
+type Parser struct {
+	opts []enmime.Option
+}
+
+// New returns a parser with Mailpit's options and RFC 2231 charset support.
 // Additional options are applied after Mailpit's defaults.
-func New(opts ...enmime.Option) *enmime.Parser {
+func New(opts ...enmime.Option) *Parser {
+	return &Parser{opts: opts}
+}
+
+// ReadEnvelope parses the message read from r.
+func (p *Parser) ReadEnvelope(r io.Reader) (*enmime.Envelope, error) {
 	return enmime.NewParser(append([]enmime.Option{
 		enmime.DisableCharacterDetection(true),
 		enmime.MaxMIMEParts(500),
-		enmime.SetCustomParseMediaType(ParseMediaType),
-	}, opts...)...)
+		enmime.SetCustomParseMediaType(limitBoundaries(ParseMediaType, MaxBoundaries)),
+	}, p.opts...)...).ReadEnvelope(r)
+}
+
+// limitBoundaries returns parse, which gives the boundary of only the first max different boundaries of
+// multipart types. Any other is given as application/octet-stream, without its boundary, which is named as an
+// invalid parameter: enmime keeps that part as an attachment (with a warning) rather than parsing the parts in
+// it, so what is in it can still be downloaded. enmime parses the same header more than once, and a header
+// with a boundary which was given before gets it again, so a part is never parsed as multipart one time and
+// as data another.
+func limitBoundaries(parse enmime.CustomParseMediaType, max int) enmime.CustomParseMediaType {
+	given := map[string]struct{}{}
+
+	return func(ctype string) (string, map[string]string, []string, error) {
+		mtype, params, invalid, err := parse(ctype)
+
+		boundary, ok := params["boundary"]
+		if !ok || err != nil || !strings.HasPrefix(strings.ToLower(mtype), "multipart/") {
+			return mtype, params, invalid, err
+		}
+
+		if _, seen := given[boundary]; seen || len(given) < max {
+			given[boundary] = struct{}{}
+			return mtype, params, invalid, err
+		}
+
+		delete(params, "boundary")
+
+		return "application/octet-stream", params, append(invalid, "boundary"), err
+	}
 }
 
 // ParseMediaType wraps enmime's tolerant media type parser, adding back any RFC 2231

@@ -292,8 +292,8 @@ func (d sendMessageParams) Send(remoteAddr string, httpAuthUser *string) (string
 
 	// enmime.Builder expects the decoded local-part (no quotes) and handles
 	// RFC 5322 quoting itself. Use mail.ParseAddress to decode quoted
-	// local-parts like "odd user"@example.com into enmime's expected form,
-	// while keeping the original Email value for SMTP envelope use.
+	// local-parts like "odd user"@example.com into enmime's expected form
+	// (the envelope sender is the same address, quoted again).
 	parsedFrom, err := mail.ParseAddress(d.Body.From.Email)
 	if err != nil {
 		// as the recipients are, and the address is the envelope sender and the Return-Path of the stored message
@@ -418,7 +418,9 @@ func (d sendMessageParams) Send(remoteAddr string, httpAuthUser *string) (string
 		return "", messageTooLargeError{size: int64(buff.Len()), limit: limit}
 	}
 
-	return smtpd.SaveToDatabase(ipAddr, d.Body.From.Email, addresses, buff.Bytes(), httpAuthUser)
+	// the envelope sender is the parsed address (without a name or comment, as the recipients are), which is also the
+	// Return-Path of the stored message
+	return smtpd.SaveToDatabase(ipAddr, tools.EnvelopeAddress(parsedFrom), addresses, buff.Bytes(), httpAuthUser)
 }
 
 // originAddr returns the address a request came from. A request which is not made over TCP, such as one made over

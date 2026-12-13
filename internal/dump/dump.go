@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,8 +75,9 @@ func Sync(d string) error {
 		return errors.New("no database or API URL specified")
 	}
 
+	// the messages are for the user only (one which is there already is left as it is)
 	if !tools.IsDir(outDir) {
-		if err := os.MkdirAll(outDir, 0755); /* #nosec */ err != nil {
+		if err := os.MkdirAll(outDir, 0700); err != nil {
 			return err
 		}
 	}
@@ -233,8 +235,12 @@ func saveMessages() error {
 
 		out := filepath.Join(outDir, id+".eml")
 
-		// skip if message exists
-		if tools.IsFile(out) {
+		// skip if message exists, and report anything else which is there (such as a symlink, which is not followed)
+		if fi, err := os.Lstat(out); err == nil {
+			if !fi.Mode().IsRegular() {
+				logger.Log().Errorf("error writing message %s: %s is there already and is not a file", id, out)
+				failed++
+			}
 			continue
 		}
 
@@ -299,9 +305,14 @@ func saveMessages() error {
 			}
 		}
 
-		if err := os.WriteFile(out, b, 0644); /* #nosec */ err != nil {
+		saved, err := writeNewFile(out, b)
+		if err != nil {
 			logger.Log().Errorf("error writing message %s: %s", id, err.Error())
 			failed++
+			continue
+		}
+		if !saved {
+			// it was saved in the meantime
 			continue
 		}
 
@@ -315,4 +326,32 @@ func saveMessages() error {
 	}
 
 	return nil
+}
+
+// writeNewFile writes b to a file at path which it creates, readable by the user only. It never writes to what is
+// there already, nor follows a symlink (which whoever can write to the directory could have put there for another
+// file of the user's): it returns false if a file is there (saved by another run), and an error for anything else.
+// A file which can not be written in full is removed, so it is not skipped as saved next time.
+func writeNewFile(path string, b []byte) (bool, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // #nosec G304 -- the path is the output directory and a checked message ID
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			if fi, lerr := os.Lstat(path); lerr == nil && fi.Mode().IsRegular() {
+				return false, nil
+			}
+			return false, fmt.Errorf("%s is there already and is not a file", path)
+		}
+		return false, err
+	}
+
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return false, err
+	}
+
+	return true, nil
 }

@@ -34,9 +34,9 @@ func UnixSocket(address string) (string, fs.FileMode, bool) {
 }
 
 // PrepareSocket makes the address available for a new socket. It returns an error if there is an
-// active socket there, if something cannot be told to be a stale socket, or if there is a file
-// or directory which is not a socket (which is not removed). A stale socket file, which is left
-// behind when Mailpit stops without removing it, is removed.
+// active socket there, if something cannot be told to be a stale socket, or if there is anything
+// which is not a socket (a file, directory, symlink, named pipe or device, which is not removed). A
+// stale socket file, which is left behind when Mailpit stops without removing it, is removed.
 func PrepareSocket(address string) error {
 	address = path.Clean(address)
 
@@ -49,7 +49,9 @@ func PrepareSocket(address string) error {
 		return fmt.Errorf("unable to check %s: %w", address, err)
 	}
 
-	if info.Mode().IsRegular() || info.IsDir() {
+	// only a socket can be stale: anything else was removed if it could not be dialled (a symlink is
+	// not followed, as Lstat looks at the link itself)
+	if info.Mode()&fs.ModeSocket == 0 {
 		return fmt.Errorf("%s exists and is not a socket", address)
 	}
 

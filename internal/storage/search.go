@@ -22,6 +22,10 @@ import (
 // MaxSearchTerms is the maximum number of terms (words, or quoted phrases) in a search.
 const MaxSearchTerms = 100
 
+// ErrSearchHasNoTerms is returned when a search which changes or tags messages has nothing to search
+// for (such as "subject:" or ","), as it would otherwise apply to every message.
+var ErrSearchHasNoTerms = errors.New("the search has nothing to search for")
+
 // Search will search a mailbox for search terms.
 // The search is broken up by segments (exact phrases can be quoted), and interprets specific terms such as:
 // is:read, is:unread, has:attachment, to:<term>, from:<term> & subject:<term>
@@ -37,7 +41,7 @@ func Search(search, timezone string, start int, beforeTS int64, limit int) ([]Me
 		start = 0
 	}
 
-	q, err := searchQueryBuilder(search, timezone)
+	q, err := searchQueryBuilder(search, timezone, false)
 	if err != nil {
 		return results, nrResults, err
 	}
@@ -122,7 +126,7 @@ func Search(search, timezone string, start int, beforeTS int64, limit int) ([]Me
 func SearchUnreadCount(search, timezone string, beforeTS int64) (int64, error) {
 	tsStart := time.Now()
 
-	q, err := searchQueryBuilder(search, timezone)
+	q, err := searchQueryBuilder(search, timezone, false)
 	if err != nil {
 		return 0, err
 	}
@@ -158,7 +162,7 @@ func SearchUnreadCount(search, timezone string, beforeTS int64) (int64, error) {
 // is:read, is:unread, has:attachment, to:<term>, from:<term> & subject:<term>
 // Negative searches also also included by prefixing the search term with a `-` or `!`
 func DeleteSearch(search, timezone string) error {
-	q, err := searchQueryBuilder(search, timezone)
+	q, err := searchQueryBuilder(search, timezone, true)
 	if err != nil {
 		return err
 	}
@@ -274,7 +278,7 @@ func DeleteSearch(search, timezone string) error {
 
 // SetSearchReadStatus marks all messages matching the search as read or unread
 func SetSearchReadStatus(search, timezone string, read bool) error {
-	q, err := searchQueryBuilder(search, timezone)
+	q, err := searchQueryBuilder(search, timezone, true)
 	if err != nil {
 		return err
 	}
@@ -326,8 +330,12 @@ func metaSearchTextField(field string) string {
 	return fmt.Sprintf(`IFNULL(json_extract(m.MetaSearchText, '$.%[1]s'), IFNULL(json_extract(m.Metadata, '$.%[1]s'), '{}'))`, field)
 }
 
-// SearchParser returns the SQL syntax for the database search based on the search arguments
-func searchQueryBuilder(searchString, timezone string) (*sqlf.Stmt, error) {
+// searchQueryBuilder returns the SQL syntax for the database search based on the search arguments.
+//
+// A term which cannot be understood (such as a date which cannot be parsed) is an error, not left out,
+// as leaving it out would match more than was asked for. With needTerms, which is for a search that
+// changes or tags the messages it matches, a search with nothing to search for is an error too.
+func searchQueryBuilder(searchString, timezone string, needTerms bool) (*sqlf.Stmt, error) {
 	// group strings with quotes as a single argument and remove quotes
 	args := tools.ArgsParser(searchString)
 
@@ -339,13 +347,26 @@ func searchQueryBuilder(searchString, timezone string) (*sqlf.Stmt, error) {
 		return nil, fmt.Errorf("a search can have at most %d terms, %d were given", MaxSearchTerms, len(args))
 	}
 
+	// an invalid time zone is only an error for a search with a date, as nothing else uses it
 	loc := time.Local
+	var locErr error
 	if timezone != "" {
 		if l, err := time.LoadLocation(timezone); err != nil {
-			logger.Log().Warnf("ignoring invalid timezone:\"%s\"", timezone)
+			locErr = fmt.Errorf("invalid time zone \"%s\"", timezone)
 		} else {
 			loc = l
 		}
+	}
+
+	parseDate := func(term, date string) (time.Time, error) {
+		if locErr != nil {
+			return time.Time{}, locErr
+		}
+		t, err := dateparse.ParseIn(date, loc)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid date in \"%s\"", term)
+		}
+		return t, nil
 	}
 
 	q := sqlf.From(tenant("mailbox") + " m").
@@ -358,6 +379,12 @@ func searchQueryBuilder(searchString, timezone string) (*sqlf.Stmt, error) {
 			` + metaSearchTextField("ReplyTo") + ` as ReplyToJSON
 		`).
 		OrderBy("m.Created DESC")
+
+	conditions := 0
+	where := func(expr string, args ...any) {
+		q.Where(expr, args...)
+		conditions++
+	}
 
 	for _, w := range args {
 		if cleanString(w) == "" {
@@ -384,45 +411,45 @@ func searchQueryBuilder(searchString, timezone string) (*sqlf.Stmt, error) {
 			w = cleanString(w[3:])
 			if w != "" {
 				if exclude {
-					q.Where("ToJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("ToJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				} else {
-					q.Where("ToJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("ToJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				}
 			}
 		} else if strings.HasPrefix(lw, "from:") {
 			w = cleanString(w[5:])
 			if w != "" {
 				if exclude {
-					q.Where("FromJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("FromJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				} else {
-					q.Where("FromJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("FromJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				}
 			}
 		} else if strings.HasPrefix(lw, "cc:") {
 			w = cleanString(w[3:])
 			if w != "" {
 				if exclude {
-					q.Where("CcJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("CcJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				} else {
-					q.Where("CcJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("CcJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				}
 			}
 		} else if strings.HasPrefix(lw, "bcc:") {
 			w = cleanString(w[4:])
 			if w != "" {
 				if exclude {
-					q.Where("BccJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("BccJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				} else {
-					q.Where("BccJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("BccJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				}
 			}
 		} else if strings.HasPrefix(lw, "reply-to:") {
 			w = cleanString(w[9:])
 			if w != "" {
 				if exclude {
-					q.Where("ReplyToJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("ReplyToJSON NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				} else {
-					q.Where("ReplyToJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
+					where("ReplyToJSON LIKE ? ESCAPE '\\'", "%"+escLikeChars(escJSONChars(w))+"%")
 				}
 			}
 		} else if strings.HasPrefix(lw, "addressed:") {
@@ -430,9 +457,9 @@ func searchQueryBuilder(searchString, timezone string) (*sqlf.Stmt, error) {
 			arg := "%" + escLikeChars(escJSONChars(w)) + "%"
 			if w != "" {
 				if exclude {
-					q.Where("(ToJSON NOT LIKE ? ESCAPE '\\' AND FromJSON NOT LIKE ? ESCAPE '\\' AND CcJSON NOT LIKE ? ESCAPE '\\' AND BccJSON NOT LIKE ? ESCAPE '\\' AND ReplyToJSON NOT LIKE ? ESCAPE '\\')", arg, arg, arg, arg, arg)
+					where("(ToJSON NOT LIKE ? ESCAPE '\\' AND FromJSON NOT LIKE ? ESCAPE '\\' AND CcJSON NOT LIKE ? ESCAPE '\\' AND BccJSON NOT LIKE ? ESCAPE '\\' AND ReplyToJSON NOT LIKE ? ESCAPE '\\')", arg, arg, arg, arg, arg)
 				} else {
-					q.Where("(ToJSON LIKE ? ESCAPE '\\' OR FromJSON LIKE ? ESCAPE '\\' OR CcJSON LIKE ? ESCAPE '\\' OR BccJSON LIKE ? ESCAPE '\\' OR ReplyToJSON LIKE ? ESCAPE '\\')", arg, arg, arg, arg, arg)
+					where("(ToJSON LIKE ? ESCAPE '\\' OR FromJSON LIKE ? ESCAPE '\\' OR CcJSON LIKE ? ESCAPE '\\' OR BccJSON LIKE ? ESCAPE '\\' OR ReplyToJSON LIKE ? ESCAPE '\\')", arg, arg, arg, arg, arg)
 				}
 			}
 		} else if strings.HasPrefix(lw, "subject:") {
@@ -440,113 +467,113 @@ func searchQueryBuilder(searchString, timezone string) (*sqlf.Stmt, error) {
 			if w != "" {
 				// messages without MetaSearchText (see backfillMetaSearchText) use the original subject
 				if exclude {
-					q.Where("IFNULL(json_extract(m.MetaSearchText, '$.Subject'), m.Subject) NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(w)+"%")
+					where("IFNULL(json_extract(m.MetaSearchText, '$.Subject'), m.Subject) NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(w)+"%")
 				} else {
-					q.Where("IFNULL(json_extract(m.MetaSearchText, '$.Subject'), m.Subject) LIKE ? ESCAPE '\\'", "%"+escLikeChars(w)+"%")
+					where("IFNULL(json_extract(m.MetaSearchText, '$.Subject'), m.Subject) LIKE ? ESCAPE '\\'", "%"+escLikeChars(w)+"%")
 				}
 			}
 		} else if strings.HasPrefix(lw, "message-id:") {
 			w = cleanString(w[11:])
 			if w != "" {
 				if exclude {
-					q.Where("m.MessageID NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(w)+"%")
+					where("m.MessageID NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(w)+"%")
 				} else {
-					q.Where("m.MessageID LIKE ? ESCAPE '\\'", "%"+escLikeChars(w)+"%")
+					where("m.MessageID LIKE ? ESCAPE '\\'", "%"+escLikeChars(w)+"%")
 				}
 			}
 		} else if strings.HasPrefix(lw, "tag:") {
 			w = cleanString(w[4:])
 			if w != "" {
 				if exclude {
-					q.Where(`m.ID NOT IN (SELECT mt.ID FROM `+tenant("message_tags")+` mt JOIN `+tenant("tags")+` t ON mt.TagID = t.ID WHERE t.Name = ?)`, w)
+					where(`m.ID NOT IN (SELECT mt.ID FROM `+tenant("message_tags")+` mt JOIN `+tenant("tags")+` t ON mt.TagID = t.ID WHERE t.Name = ?)`, w)
 				} else {
-					q.Where(`m.ID IN (SELECT mt.ID FROM `+tenant("message_tags")+` mt JOIN `+tenant("tags")+` t ON mt.TagID = t.ID WHERE t.Name = ?)`, w)
+					where(`m.ID IN (SELECT mt.ID FROM `+tenant("message_tags")+` mt JOIN `+tenant("tags")+` t ON mt.TagID = t.ID WHERE t.Name = ?)`, w)
 				}
 			}
 		} else if lw == "is:read" {
 			if exclude {
-				q.Where("m.Read = 0")
+				where("m.Read = 0")
 			} else {
-				q.Where("m.Read = 1")
+				where("m.Read = 1")
 			}
 		} else if lw == "is:unread" {
 			if exclude {
-				q.Where("m.Read = 1")
+				where("m.Read = 1")
 			} else {
-				q.Where("m.Read = 0")
+				where("m.Read = 0")
 			}
 		} else if lw == "is:tagged" {
 			if exclude {
-				q.Where(`m.ID NOT IN (SELECT DISTINCT mt.ID FROM ` + tenant("message_tags") + ` mt JOIN ` + tenant("tags") + ` t ON mt.TagID = t.ID)`)
+				where(`m.ID NOT IN (SELECT DISTINCT mt.ID FROM ` + tenant("message_tags") + ` mt JOIN ` + tenant("tags") + ` t ON mt.TagID = t.ID)`)
 			} else {
-				q.Where(`m.ID IN (SELECT DISTINCT mt.ID FROM ` + tenant("message_tags") + ` mt JOIN ` + tenant("tags") + ` t ON mt.TagID = t.ID)`)
+				where(`m.ID IN (SELECT DISTINCT mt.ID FROM ` + tenant("message_tags") + ` mt JOIN ` + tenant("tags") + ` t ON mt.TagID = t.ID)`)
 			}
 		} else if lw == "has:inline" || lw == "has:inlines" {
 			if exclude {
-				q.Where("m.Inline = 0")
+				where("m.Inline = 0")
 			} else {
-				q.Where("m.Inline > 0")
+				where("m.Inline > 0")
 			}
 		} else if lw == "has:attachment" || lw == "has:attachments" {
 			if exclude {
-				q.Where("m.Attachments = 0")
+				where("m.Attachments = 0")
 			} else {
-				q.Where("m.Attachments > 0")
+				where("m.Attachments > 0")
 			}
 		} else if strings.HasPrefix(lw, "after:") {
-			w = strings.ToUpper(cleanString(w[6:]))
-			if w != "" {
-				t, err := dateparse.ParseIn(w, loc)
+			if d := strings.ToUpper(cleanString(w[6:])); d != "" {
+				t, err := parseDate(w, d)
 				if err != nil {
-					logger.Log().Warnf("ignoring invalid after: date \"%s\"", w)
+					return nil, err
+				}
+				timestamp := t.UnixMilli()
+				if exclude {
+					where(`m.Created < ?`, timestamp)
 				} else {
-					timestamp := t.UnixMilli()
-					if exclude {
-						q.Where(`m.Created < ?`, timestamp)
-					} else {
-						q.Where(`m.Created >= ?`, timestamp)
-					}
+					where(`m.Created >= ?`, timestamp)
 				}
 			}
 		} else if strings.HasPrefix(lw, "before:") {
-			w = strings.ToUpper(cleanString(w[7:]))
-			if w != "" {
-				t, err := dateparse.ParseIn(w, loc)
+			if d := strings.ToUpper(cleanString(w[7:])); d != "" {
+				t, err := parseDate(w, d)
 				if err != nil {
-					logger.Log().Warnf("ignoring invalid before: date \"%s\"", w)
+					return nil, err
+				}
+				timestamp := t.UnixMilli()
+				if exclude {
+					where(`m.Created >= ?`, timestamp)
 				} else {
-					timestamp := t.UnixMilli()
-					if exclude {
-						q.Where(`m.Created >= ?`, timestamp)
-					} else {
-						q.Where(`m.Created < ?`, timestamp)
-					}
+					where(`m.Created < ?`, timestamp)
 				}
 			}
 		} else if strings.HasPrefix(lw, "larger:") && sizeToBytes(cleanString(w[7:])) > 0 {
 			w = cleanString(w[7:])
 			size := sizeToBytes(w)
 			if exclude {
-				q.Where("m.Size < ?", size)
+				where("m.Size < ?", size)
 			} else {
-				q.Where("m.Size >= ?", size)
+				where("m.Size >= ?", size)
 			}
 		} else if strings.HasPrefix(lw, "smaller:") && sizeToBytes(cleanString(w[8:])) > 0 {
 			w = cleanString(w[8:])
 			size := sizeToBytes(w)
 			if exclude {
-				q.Where("m.Size >= ?", size)
+				where("m.Size >= ?", size)
 			} else {
-				q.Where("m.Size < ?", size)
+				where("m.Size < ?", size)
 			}
 		} else {
 			// search text
 			if exclude {
-				q.Where("m.SearchText NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(cleanString(w))+"%")
+				where("m.SearchText NOT LIKE ? ESCAPE '\\'", "%"+escLikeChars(cleanString(w))+"%")
 			} else {
-				q.Where("m.SearchText LIKE ? ESCAPE '\\'", "%"+escLikeChars(cleanString(w))+"%")
+				where("m.SearchText LIKE ? ESCAPE '\\'", "%"+escLikeChars(cleanString(w))+"%")
 			}
 		}
+	}
+
+	if needTerms && conditions == 0 {
+		return nil, ErrSearchHasNoTerms
 	}
 
 	return q, nil

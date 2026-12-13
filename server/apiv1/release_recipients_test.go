@@ -16,8 +16,14 @@ import (
 	"github.com/axllent/mailpit/config"
 )
 
-// relayUpstream is an SMTP server which accepts a message, and records the RCPT commands it received.
+// relayUpstream is an SMTP server which accepts a message, and records the RCPT commands it received (and, with
+// relayUpstreamMail, the MAIL commands).
 func relayUpstream(t *testing.T) (host string, port int, rcpts func() []string, reset func()) {
+	host, port, rcpts, _, reset = relayUpstreamMail(t)
+	return host, port, rcpts, reset
+}
+
+func relayUpstreamMail(t *testing.T) (host string, port int, rcpts, mails func() []string, reset func()) {
 	t.Helper()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -27,7 +33,7 @@ func relayUpstream(t *testing.T) (host string, port int, rcpts func() []string, 
 	t.Cleanup(func() { _ = ln.Close() })
 
 	var mu sync.Mutex
-	var got []string
+	var got, gotMail []string
 
 	go func() {
 		for {
@@ -47,6 +53,11 @@ func relayUpstream(t *testing.T) (host string, port int, rcpts func() []string, 
 					}
 					cmd := strings.ToUpper(strings.TrimSpace(l))
 					switch {
+					case strings.HasPrefix(cmd, "MAIL"):
+						mu.Lock()
+						gotMail = append(gotMail, strings.TrimSpace(l))
+						mu.Unlock()
+						w("250 ok")
 					case strings.HasPrefix(cmd, "RCPT"):
 						mu.Lock()
 						got = append(got, strings.TrimSpace(l))
@@ -79,9 +90,13 @@ func relayUpstream(t *testing.T) (host string, port int, rcpts func() []string, 
 			mu.Lock()
 			defer mu.Unlock()
 			return append([]string(nil), got...)
+		}, func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]string(nil), gotMail...)
 		}, func() {
 			mu.Lock()
-			got = nil
+			got, gotMail = nil, nil
 			mu.Unlock()
 		}
 }
@@ -184,5 +199,37 @@ func TestReleaseStillChecksTheLists(t *testing.T) {
 	}
 	if got := rcpts(); len(got) != 2 || got[0] != `RCPT TO:<a@allowed.test>` || got[1] != `RCPT TO:<b@allowed.test>` {
 		t.Fatalf("sent %q", got)
+	}
+}
+
+// The sender of a released message is the envelope address of its From (or Sender) header, quoted as the recipients
+// are. It was the address as the parser read it, without the quotes of its local part, so a From header of
+// "evil> RET=FULL"@d.test sent "MAIL FROM:<evil> RET=FULL@d.test>", which added parameters to the command.
+func TestReleaseSenderIsQuoted(t *testing.T) {
+	initTestDB(t)
+
+	host, port, _, mails, reset := relayUpstreamMail(t)
+	orig := config.SMTPRelayConfig
+	config.SMTPRelayConfig = config.SMTPRelayConfigStruct{Host: host, Port: port}
+	t.Cleanup(func() { config.SMTPRelayConfig = orig })
+
+	for _, tc := range []struct{ headers, want string }{
+		{"From: a@d.test", `MAIL FROM:<a@d.test>`}, // control
+		{`From: "a b"@d.test`, `MAIL FROM:<"a b"@d.test>`},
+		{`From: Name <a@d.test>`, `MAIL FROM:<a@d.test>`},
+		{`From: "evil> RET=FULL ENVID=x"@d.test`, `MAIL FROM:<"evil> RET=FULL ENVID=x"@d.test>`},
+		{`From: "x@evil.test"@d.test`, `MAIL FROM:<"x@evil.test"@d.test>`},
+		{"From: a@d.test\r\nSender: s@d.test", `MAIL FROM:<s@d.test>`}, // control
+		{"From: a@d.test\r\nSender: \"s> RET=FULL\"@d.test", `MAIL FROM:<"s> RET=FULL"@d.test>`},
+	} {
+		id := storeMessage(t, tc.headers+"\r\nTo: b@d.test\r\nSubject: release sender\r\n\r\nbody\r\n")
+		reset()
+
+		if w := release(t, id, "c@d.test"); w.Code != http.StatusOK {
+			t.Fatalf("%q: status %d: %s", tc.headers, w.Code, w.Body.String())
+		}
+		if got := mails(); len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%q: sent %q, want %q", tc.headers, got, tc.want)
+		}
 	}
 }

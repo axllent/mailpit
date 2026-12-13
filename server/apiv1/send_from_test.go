@@ -47,9 +47,15 @@ func TestSendFromAddressLineBreaks(t *testing.T) {
 		}
 	}
 
+	// A name or comment was kept in the envelope sender (and so in the Return-Path, and in the MAIL command when it was
+	// relayed), where "a@b.test (x> RET=FULL)" added parameters to the command. The envelope sender is the address now.
 	for from, returnPath := range map[string]string{
-		"a@b.test":          "Return-Path: <a@b.test>",
-		`"odd user"@b.test`: `Return-Path: <"odd user"@b.test>`,
+		"a@b.test":                 `Return-Path: <a@b.test>`,
+		`"odd user"@b.test`:        `Return-Path: <"odd user"@b.test>`,
+		`Name <a@b.test>`:          `Return-Path: <a@b.test>`,
+		`a@b.test (x> RET=FULL)`:   `Return-Path: <a@b.test>`,
+		`"x> RET=FULL"@b.test`:     `Return-Path: <"x> RET=FULL"@b.test>`,
+		`"x@evil.test" <a@b.test>`: `Return-Path: <a@b.test>`,
 	} {
 		w, id := post(from)
 		if w.Code != http.StatusOK || id == "" {

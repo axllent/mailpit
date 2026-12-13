@@ -238,6 +238,21 @@ func normaliseLineBreaks(msg []byte, mode lineBreakMode) (out []byte, changed bo
 				i = j
 
 				continue
+			default:
+				// in the body each <CR> on its own is a line break, and the run is done at once, as one at a time
+				// scanned the rest of the run for each (100 KB of them took seconds)
+				if buf == nil {
+					buf = make([]byte, 0, len(msg)+16)
+				}
+				buf = append(buf, msg[last:i]...)
+				for k := i; k < j; k++ {
+					buf = append(buf, '\r', '\n')
+				}
+				last = j
+				i = j
+				lineLen = 0
+
+				continue
 			}
 		}
 
@@ -413,11 +428,57 @@ func SetMessageHeader(msg []byte, header, value string) ([]byte, error) {
 		}
 
 		// only the first is replaced
-		return replaceHeaders(msg, found[:1], []byte(header+": "+value+"\r\n")), nil
+		return replaceHeaders(msg, found[:1], []byte(foldHeader(header, value))), nil
 	}
 
 	// no header, so add one to beginning
-	return append([]byte(header+": "+value+"\r\n"), msg...), nil
+	return append([]byte(foldHeader(header, value)), msg...), nil
+}
+
+// maxFoldedLineLength is the length a header line is folded to where it can be (RFC 5322 2.1.1 says it SHOULD be 78
+// at most, and MUST be 998).
+const maxFoldedLineLength = 78
+
+// foldHeader returns the header line, with its line break, folded (RFC 5322 2.2.3) before whitespace where it is
+// longer than maxFoldedLineLength. A value as it was decoded (such as a folded Subject, or a long list of addresses)
+// was written on one line, which could be thousands of bytes. A fold is a line break put before whitespace which
+// is there, so the value is the same once unfolded, and encoded-words (RFC 2047) are folded between words. A word
+// which is longer is not split, as it can not be.
+func foldHeader(name, value string) string {
+	var b strings.Builder
+	b.Grow(len(name) + len(value) + 2 + 3*(len(value)/maxFoldedLineLength) + 2)
+	b.WriteString(name + ": ")
+	lineLen := len(name) + 2
+
+	isWSP := func(c byte) bool { return c == ' ' || c == '\t' }
+
+	for i := 0; i < len(value); {
+		// the next piece: the whitespace before a word, and the word
+		j := i
+		for j < len(value) && isWSP(value[j]) {
+			j++
+		}
+		ws := j - i
+		for j < len(value) && !isWSP(value[j]) {
+			j++
+		}
+		piece := value[i:j]
+
+		// folded before its whitespace (every piece but the first starts with some), unless the piece is whitespace
+		// only (a line must not be)
+		if i > 0 && ws < len(piece) && lineLen+len(piece) > maxFoldedLineLength {
+			b.WriteString("\r\n")
+			lineLen = 0
+		}
+
+		b.WriteString(piece)
+		lineLen += len(piece)
+		i = j
+	}
+
+	b.WriteString("\r\n")
+
+	return b.String()
 }
 
 // OverrideFromHeader scans a message for the From header and replaces it with a different email address.
@@ -434,9 +495,13 @@ func OverrideFromHeader(msg []byte, address string) ([]byte, error) {
 		return nil, err
 	}
 
+	// the address on its own, with the local part quoted if it has to be (such as "john smith"@example.com), as a
+	// header written with it unquoted could not be parsed
+	addrSpec := EnvelopeAddress(&mail.Address{Address: address})
+
 	if !hasHeader(m.Header, "From") {
 		// no From header, so add one
-		msg = append([]byte("From: "+address+"\r\n"), msg...)
+		msg = append([]byte("From: "+addrSpec+"\r\n"), msg...)
 		logger.Log().Debugf("[relay] Added From email: %s", address)
 
 		return msg, nil
@@ -454,7 +519,7 @@ func OverrideFromHeader(msg []byte, address string) ([]byte, error) {
 	// the value is as parsed, so folded lines are joined
 	originalFrom := m.Header.Get("From")
 
-	replacement := "From: " + address + "\r\n"
+	replacement := "From: " + addrSpec + "\r\n"
 
 	if from, err := mail.ParseAddress(originalFrom); err == nil {
 		originalFrom = from.Address

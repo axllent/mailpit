@@ -137,3 +137,41 @@ func TestTextLinkAtStart(t *testing.T) {
 		}
 	}
 }
+
+// Only an attribute which is an http or https link is checked. One which only had a link in it was checked, and shown
+// as a link in the web UI, so a link of another scheme (such as javascript:) with "http://" anywhere in it was
+// clickable there. The controls are links in other cases, and with what a browser ignores around them (which is
+// removed, so the link which is checked is the one a browser opens).
+func TestHTMLLinksMustBeHTTP(t *testing.T) {
+	html := `<html><body>
+		<a href="javascript:alert(1)//http://example.com/a">exploit</a>
+		<a href="JaVaScRiPt:alert(1)//https://example.com/b">exploit</a>
+		<a href="java&#x09;script:alert(1)//http://example.com/c">exploit</a>
+		<a href=" javascript:alert(1)//http://example.com/d">exploit</a>
+		<a href="data:text/html,http://example.com/e">exploit</a>
+		<a href="mailto:a@b.test?body=http://example.com/f">exploit</a>
+		<img src="x:http://example.com/g">
+		<link rel="stylesheet" href="vbscript:http://example.com/h">
+		<a href="http://example.com/1">control</a>
+		<a href="HTTPS://example.com/2">control</a>
+		<a href="  http://example.com/3 ">control</a>
+		<a href="&#x0a;https://example.com/4&#x09;">control</a>
+		<img src="https://example.com/5.png">
+		<link rel="stylesheet" href="https://example.com/6.css">
+	</body></html>`
+
+	c := &linkCollector{seen: make(map[string]bool)}
+	extractHTMLLinks(&storage.Message{HTML: html}, c)
+
+	want := []string{
+		"http://example.com/1",
+		"HTTPS://example.com/2",
+		"http://example.com/3",
+		"https://example.com/4",
+		"https://example.com/6.css",
+		"https://example.com/5.png",
+	}
+	if !reflect.DeepEqual(c.links, want) {
+		t.Fatalf("links %q, want %q", c.links, want)
+	}
+}

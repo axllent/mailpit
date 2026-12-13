@@ -132,9 +132,11 @@ func TestReceiveLimitConcurrent(t *testing.T) {
 }
 
 // referenceReadData is the way the data was read before it was kept in pieces: each line is put together, and then
-// looked at as a whole.
+// looked at as a whole. Only a line which is only a period after a <CR><LF> ends the data, and one after a <LF> on its
+// own is kept as it is.
 func referenceReadData(s *session) ([]byte, error) {
 	var data []byte
+	afterCRLF := true // the data follows the <CR><LF> of the DATA command
 	for {
 		var line []byte
 		for {
@@ -147,18 +149,20 @@ func referenceReadData(s *session) ([]byte, error) {
 				return nil, err
 			}
 			if s.srv.MaxSize > 0 && len(data)+len(line) > s.srv.MaxSize {
-				s.drainData(false)
+				s.drainData(dataLines{lastCR: line[len(line)-1] == '\r'})
 				return nil, maxSizeExceeded(s.srv.MaxSize)
 			}
 		}
-		if bytes.Equal(line, []byte(".\r\n")) {
+		isPeriodLine := bytes.Equal(line, []byte(".\r\n"))
+		if isPeriodLine && afterCRLF {
 			break
 		}
-		if line[0] == '.' {
+		afterCRLF = bytes.HasSuffix(line, []byte("\r\n"))
+		if line[0] == '.' && !isPeriodLine {
 			line = line[1:]
 		}
 		if s.srv.MaxSize > 0 && len(data)+len(line) > s.srv.MaxSize {
-			s.drainData(true)
+			s.drainData(dataLines{start: true, crlf: afterCRLF})
 			return nil, maxSizeExceeded(s.srv.MaxSize)
 		}
 		data = append(data, line...)

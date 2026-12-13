@@ -162,6 +162,10 @@ func (insufficientStorageError) Error() string {
 // It is a variable only so that tests can lower it.
 var maxConnections = connlimit.Max
 
+// maxConnectionsPerAddress is the maximum number of concurrent SMTP sessions from one address (an IPv4 address, or an
+// IPv6 /64), so one client cannot take all of them. It is a variable only so that tests can lower it.
+var maxConnectionsPerAddress = connlimit.MaxPerAddress
+
 // LogFunc is a function capable of logging the client-server communication.
 type LogFunc func(remoteIP, verb, line string)
 
@@ -192,7 +196,8 @@ type Server struct {
 	inShutdown   atomic.Int32 // server was closed or shutdown
 	openSessions atomic.Int32 // count of open sessions
 	mu           sync.Mutex
-	shutdownChan chan struct{} // let the sessions know we are shutting down
+	shutdownChan chan struct{}              // let the sessions know we are shutting down
+	listeners    map[*net.Listener]struct{} // being served, closed by Close and Shutdown (guarded by mu)
 
 	XClientAllowed []string // List of XCLIENT allowed IP addresses
 
@@ -200,6 +205,9 @@ type Server struct {
 	lookupAddr func(ctx context.Context, ip string) ([]string, error)
 	// reverseDNSTimeout is how long a reverse DNS lookup may take, defaultReverseDNSTimeout if zero (it is set by the tests).
 	reverseDNSTimeout time.Duration
+	// debug logs the sessions of this server as Debug does (it is set by the tests, which cannot change Debug while the
+	// sessions of other tests read it).
+	debug bool
 	// hosts remembers the host names which were looked up for a while.
 	hosts hostCache
 	// receiving limits how many bytes of messages are held by sessions at once, nil for no limit (it is set by Serve
@@ -351,6 +359,12 @@ func (srv *Server) Serve(ln net.Listener) error {
 
 	defer func() { _ = ln.Close() }()
 
+	// Close and Shutdown close the listener, as Accept would otherwise wait for one more connection
+	if !srv.trackListener(&ln, true) {
+		return ErrServerClosed
+	}
+	defer srv.trackListener(&ln, false)
+
 	// Set before any session starts, as sessions share the server and run concurrently.
 	if srv.MaxRecipients == 0 {
 		srv.MaxRecipients = 100
@@ -362,6 +376,7 @@ func (srv *Server) Serve(ln net.Listener) error {
 	}
 
 	limiter := connlimit.New("smtpd", maxConnections)
+	perAddress := connlimit.NewPerAddress("smtpd", maxConnectionsPerAddress)
 
 	var backoff connlimit.Backoff
 
@@ -375,6 +390,10 @@ func (srv *Server) Serve(ln net.Listener) error {
 
 		conn, err := ln.Accept()
 		if err != nil {
+			// the listener was closed by Close or Shutdown
+			if srv.inShutdown.Load() != 0 {
+				return ErrServerClosed
+			}
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 				continue
 			}
@@ -389,7 +408,14 @@ func (srv *Server) Serve(ln net.Listener) error {
 		}
 		backoff.Reset()
 
+		releaseAddress, ok := perAddress.TryAcquire(conn.RemoteAddr())
+		if !ok {
+			connlimit.Refuse(conn, "421 4.7.0 Too many connections from your address, please try again later\r\n")
+			continue
+		}
+
 		if !limiter.TryAcquire() {
+			releaseAddress()
 			connlimit.Refuse(conn, "421 4.3.2 Too many connections, please try again later\r\n")
 			continue
 		}
@@ -398,6 +424,7 @@ func (srv *Server) Serve(ln net.Listener) error {
 		srv.openSessions.Add(1)
 		go func() {
 			defer limiter.Release()
+			defer releaseAddress()
 			session.serve()
 		}()
 	}
@@ -422,15 +449,17 @@ type session struct {
 	authenticated bool
 	username      *string     // username, nil if not authenticated
 	held          *dataBuffer // the message which is being received or handled, so its part of the limit is given back
+	debug         bool        // verbose logging (Debug, or the server's debug), as it was when the session began
 }
 
 // Create new session from connection.
 func (srv *Server) newSession(conn net.Conn) (s *session) {
 	s = &session{
-		srv:  srv,
-		conn: conn,
-		br:   bufio.NewReaderSize(conn, 2048),
-		bw:   bufio.NewWriter(conn),
+		srv:   srv,
+		conn:  conn,
+		br:    bufio.NewReaderSize(conn, 2048),
+		bw:    bufio.NewWriter(conn),
+		debug: Debug || srv.debug,
 	}
 
 	// Get remote end info for the Received header.
@@ -512,7 +541,29 @@ func (srv *Server) getShutdownChan() <-chan struct{} {
 	return srv.shutdownChan
 }
 
-func (srv *Server) closeShutdownChan() {
+// trackListener adds a listener which is being served, or removes one which no longer is. A listener can not be added
+// once the server is closed or shut down (it returns false), as it would not be closed.
+func (srv *Server) trackListener(ln *net.Listener, add bool) bool {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if !add {
+		delete(srv.listeners, ln)
+		return true
+	}
+	if srv.inShutdown.Load() != 0 {
+		return false
+	}
+	if srv.listeners == nil {
+		srv.listeners = make(map[*net.Listener]struct{})
+	}
+	srv.listeners[ln] = struct{}{}
+
+	return true
+}
+
+// closeShutdownChan lets the sessions know that the server is shutting down, and closes the listeners, so no more
+// connections are accepted. It returns the first error closing one.
+func (srv *Server) closeShutdownChan() error {
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	if srv.shutdownChan == nil {
@@ -524,19 +575,28 @@ func (srv *Server) closeShutdownChan() {
 	default:
 		close(srv.shutdownChan)
 	}
+
+	var err error
+	for ln := range srv.listeners {
+		if cerr := (*ln).Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+		delete(srv.listeners, ln)
+	}
+
+	return err
 }
 
-// Close - closes the connection without waiting
+// Close - stops accepting connections, without waiting for the current sessions to end
 func (srv *Server) Close() error {
 	srv.inShutdown.Store(1)
-	srv.closeShutdownChan()
-	return nil
+	return srv.closeShutdownChan()
 }
 
-// Shutdown - waits for current sessions to complete before closing
+// Shutdown - stops accepting connections, and waits for current sessions to complete
 func (srv *Server) Shutdown(ctx context.Context) error {
 	srv.inShutdown.Store(1)
-	srv.closeShutdownChan()
+	lnErr := srv.closeShutdownChan()
 
 	// wait for up to 30 seconds to allow the current sessions to
 	// end
@@ -558,7 +618,7 @@ func (srv *Server) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return lnErr
 }
 
 // Function called to handle connection requests.
@@ -876,7 +936,7 @@ loop:
 			} else {
 				msg = nil
 				s.releaseData()
-				if rejectedRecipients && Debug {
+				if rejectedRecipients && s.debug {
 					if s.srv.LogWrite != nil {
 						s.srv.LogWrite(s.remoteIP, "DEBUG", "Message from sender silently dropped (rejected recipients)")
 					} else {
@@ -970,7 +1030,12 @@ loop:
 			s.bw = bufio.NewWriter(s.conn)
 			s.tls = true
 
-			// RFC 3207 specifies that the server must discard any prior knowledge obtained from the client.
+			// RFC 3207 specifies that the server must discard any prior knowledge obtained from the client. That includes
+			// a login before STARTTLS (section 4.2), which a client cannot know was not made by someone between it and
+			// the server: it was kept, so the client could not log in, its messages had the other username, and with
+			// authentication required, a client which did not log in again was let send.
+			s.authenticated = false
+			s.username = nil
 			s.remoteName = ""
 			from = ""
 			gotFROM = false
@@ -1078,7 +1143,7 @@ func (s *session) writef(format string, args ...any) {
 	_, _ = fmt.Fprintf(s.bw, "%s\r\n", line)
 	_ = s.bw.Flush()
 
-	if Debug {
+	if s.debug {
 		verb := "WROTE"
 		if s.srv.LogWrite != nil {
 			s.srv.LogWrite(s.remoteIP, verb, line)
@@ -1092,6 +1157,36 @@ func (s *session) writef(format string, args ...any) {
 // Lines longer than the reader buffer size are drained and rejected with errLineTooLong
 // so that oversized input never allocates an attacker-controlled amount of memory.
 func (s *session) readLine() (string, error) {
+	return s.readLineLogged(false)
+}
+
+// readAuthLine reads a line of a login (the reply to a 334 challenge), which is not logged, as it has the credentials.
+func (s *session) readAuthLine() (string, error) {
+	return s.readLineLogged(true)
+}
+
+// hiddenCredentials is logged in the place of credentials.
+const hiddenCredentials = "[credentials hidden]"
+
+// loggedLine returns what is logged for a line which was read: the credentials of a login are not logged. The line is
+// hidden if it is the reply to a challenge (hide), and what follows the mechanism of an AUTH command (the initial
+// response, which is the username and password of AUTH PLAIN) is hidden. They were logged as they were, and base64
+// is not a secret.
+func (s *session) loggedLine(line string, hide bool) string {
+	if hide {
+		return hiddenCredentials
+	}
+	if verb, args := s.parseLine(line); verb == "AUTH" {
+		if mechanism, initial, ok := strings.Cut(args, " "); ok && strings.TrimSpace(initial) != "" {
+			return strings.Fields(line)[0] + " " + mechanism + " " + hiddenCredentials
+		}
+	}
+
+	return line
+}
+
+// readLineLogged reads a line, and logs it in debug mode (as loggedLine has it).
+func (s *session) readLineLogged(hide bool) (string, error) {
 	if s.srv.Timeout > 0 {
 		_ = s.conn.SetReadDeadline(time.Now().Add(s.srv.Timeout))
 	}
@@ -1114,12 +1209,13 @@ func (s *session) readLine() (string, error) {
 
 	line := strings.TrimSpace(string(lineBytes))
 
-	if Debug {
+	if s.debug {
+		logged := s.loggedLine(line, hide)
 		verb := "READ"
 		if s.srv.LogRead != nil {
-			s.srv.LogRead(s.remoteIP, verb, line)
+			s.srv.LogRead(s.remoteIP, verb, logged)
 		} else {
-			log.Println(s.remoteIP, verb, line)
+			log.Println(s.remoteIP, verb, logged)
 		}
 	}
 
@@ -1174,7 +1270,7 @@ func (s *session) readChunks() (*dataBuffer, error) {
 		return nil, err
 	}
 
-	atLineStart := true
+	lines := newDataLines()
 	for {
 		if s.srv.Timeout > 0 {
 			_ = s.conn.SetReadDeadline(time.Now().Add(s.srv.Timeout))
@@ -1188,21 +1284,20 @@ func (s *session) readChunks() (*dataBuffer, error) {
 		}
 		complete := err == nil
 
-		if atLineStart {
-			// Handle end of data denoted by lone period (\r\n.\r\n)
-			if complete && bytes.Equal(fragment, []byte(".\r\n")) {
-				return d, nil
-			}
-			// Remove leading period (RFC 5321 section 4.5.2)
-			if fragment[0] == '.' {
-				fragment = fragment[1:]
-			}
+		if lines.isEnd(fragment, complete) {
+			return d, nil
 		}
+		read := fragment
+		if lines.start && !lines.isPeriodLine(fragment, complete) && fragment[0] == '.' {
+			// Remove leading period (RFC 5321 section 4.5.2)
+			fragment = fragment[1:]
+		}
+		lines.next(read, complete)
 
 		// The size of what has been read with this piece, which is more than the message is going to be
 		if s.srv.MaxSize > 0 && d.size+len(fragment) > s.srv.MaxSize {
 			s.releaseData()
-			s.drainData(complete)
+			s.drainData(lines)
 			return nil, maxSizeExceeded(s.srv.MaxSize)
 		}
 
@@ -1210,19 +1305,58 @@ func (s *session) readChunks() (*dataBuffer, error) {
 			// too many messages are being received: the rest of this one is read (and not kept) so the client
 			// can try again, as it is for a message which is too large
 			s.releaseData()
-			s.drainData(complete)
+			s.drainData(lines)
 			return nil, insufficientStorageError{}
 		}
-
-		atLineStart = complete
 	}
+}
+
+// dataLines follows where the lines of message data start, as it is read in pieces with ReadSlice.
+//
+// The data ends with a line which is only a period after a <CR><LF> (RFC 5321 section 4.1.1.4), and only after a
+// <CR><LF>, as Postfix (smtpd_forbid_bare_newline) does: a line which ends with a <LF> on its own is still a line,
+// but "<LF>.<CR><LF>" is not the end of the data. It used to be, so what followed it was read as commands, which is
+// SMTP smuggling: a server before this one which does not take a <LF> on its own as a line break passes the whole
+// of it on as one message, which this server then read as two, the second from whoever the sender chose. A line
+// which is only a period and does not end the data is kept as it is.
+type dataLines struct {
+	start  bool // the next piece starts a line
+	crlf   bool // the line before ended with <CR><LF>
+	lastCR bool // the piece before ended with <CR>, which can be split from its <LF>
+}
+
+// newDataLines is for the start of the data, which follows the <CR><LF> of the DATA command.
+func newDataLines() dataLines {
+	return dataLines{start: true, crlf: true}
+}
+
+// isPeriodLine reports whether the piece is a line which is only a period.
+func (l dataLines) isPeriodLine(fragment []byte, complete bool) bool {
+	return l.start && complete && bytes.Equal(fragment, []byte(".\r\n"))
+}
+
+// isEnd reports whether the piece is the end of the data.
+func (l dataLines) isEnd(fragment []byte, complete bool) bool {
+	return l.crlf && l.isPeriodLine(fragment, complete)
+}
+
+// next moves on past a piece, as it was read (before a period was removed from it).
+func (l *dataLines) next(fragment []byte, complete bool) {
+	if complete {
+		n := len(fragment)
+		l.crlf = (n >= 2 && fragment[n-2] == '\r') || (n == 1 && l.lastCR)
+	}
+	l.start = complete
+	l.lastCR = len(fragment) > 0 && fragment[len(fragment)-1] == '\r'
 }
 
 // drainData reads and discards the remainder of a DATA stream up to
 // the \r\n.\r\n terminator. This prevents protocol desynchronisation
 // when rejecting an oversized message: without draining, leftover body
 // lines would be misinterpreted as SMTP commands on the next read.
-func (s *session) drainData(atLineStart bool) {
+// The end of the data is the one readChunks looks for, from where it stopped (lines), or the rest of the message
+// would be read as commands.
+func (s *session) drainData(lines dataLines) {
 	for {
 		if s.srv.Timeout > 0 {
 			_ = s.conn.SetReadDeadline(time.Now().Add(s.srv.Timeout))
@@ -1231,13 +1365,11 @@ func (s *session) drainData(atLineStart bool) {
 		if err != nil && err != bufio.ErrBufferFull {
 			return // connection error or EOF; caller will handle
 		}
-		if atLineStart && bytes.Equal(line, []byte(".\r\n")) {
+		complete := err == nil
+		if lines.isEnd(line, complete) {
 			return
 		}
-		// A fragment ending with \n completes the logical line;
-		// the next fragment will be the start of a new line.
-		// ErrBufferFull means we're still mid-line.
-		atLineStart = err == nil
+		lines.next(line, complete)
 	}
 }
 
@@ -1330,7 +1462,7 @@ func (s *session) handleAuthLogin(arg string) (bool, error) {
 
 	if arg == "" {
 		s.writef("334 %s", base64.StdEncoding.EncodeToString([]byte("Username:")))
-		arg, err = s.readLine()
+		arg, err = s.readAuthLine()
 		if err != nil {
 			return false, err
 		}
@@ -1342,7 +1474,7 @@ func (s *session) handleAuthLogin(arg string) (bool, error) {
 	}
 
 	s.writef("334 %s", base64.StdEncoding.EncodeToString([]byte("Password:")))
-	line, err := s.readLine()
+	line, err := s.readAuthLine()
 	if err != nil {
 		return false, err
 	}
@@ -1370,7 +1502,7 @@ func (s *session) handleAuthPlain(arg string) (bool, error) {
 	// If fast mode (AUTH PLAIN [arg]) is not used, prompt for credentials.
 	if arg == "" {
 		s.writef("334 ")
-		arg, err = s.readLine()
+		arg, err = s.readAuthLine()
 		if err != nil {
 			return false, err
 		}
@@ -1403,7 +1535,7 @@ func (s *session) handleAuthCramMD5() (bool, error) {
 
 	s.writef("334 %s", base64.StdEncoding.EncodeToString([]byte(shared)))
 
-	data, err := s.readLine()
+	data, err := s.readAuthLine()
 	if err != nil {
 		return false, err
 	}

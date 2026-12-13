@@ -14,6 +14,24 @@ import (
 	"github.com/pkg/errors"
 )
 
+// envelopeSender returns the sender as it is sent in the MAIL command, which is the address as the parser reads it,
+// with its local part quoted if it has to be. What is given can come from a message (the From or Sender header of a
+// released message) or from the send API, and net/smtp sends it as it is, so an address with a quoted local part such
+// as "x> RET=FULL"@example.com would otherwise lose its quotes and add parameters to the command. A sender which does
+// not parse is an error, and an empty one (the null sender) is sent as it is.
+func envelopeSender(from string) (string, error) {
+	if from == "" {
+		return "", nil
+	}
+
+	a, err := mail.ParseAddress(from)
+	if err != nil {
+		return "", fmt.Errorf("invalid sender address %q: %s", from, err.Error())
+	}
+
+	return tools.EnvelopeAddress(a), nil
+}
+
 // relayRecipient is a recipient as it is matched (the parsed address) and as it is sent (the envelope address).
 type relayRecipient struct {
 	match string
@@ -179,7 +197,8 @@ func Relay(from string, to []string, msg []byte) error {
 			return fmt.Errorf("error overriding From header: %s", err.Error())
 		}
 
-		from = config.SMTPRelayConfig.OverrideFrom
+		// override-from is kept as the parsed address, which is quoted again to be the envelope sender
+		from = tools.EnvelopeAddress(&mail.Address{Address: config.SMTPRelayConfig.OverrideFrom})
 	}
 
 	// after override-from, so the return-path is the envelope sender
@@ -197,6 +216,10 @@ func Relay(from string, to []string, msg []byte) error {
 		if err != nil {
 			return fmt.Errorf("error prefixing Subject header: %s", err.Error())
 		}
+	}
+
+	if from, err = envelopeSender(from); err != nil {
+		return err
 	}
 
 	if err = c.Mail(from); err != nil {

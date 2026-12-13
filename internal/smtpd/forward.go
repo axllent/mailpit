@@ -3,6 +3,7 @@ package smtpd
 import (
 	"crypto/tls"
 	"fmt"
+	"net/mail"
 	"net/smtp"
 	"os"
 	"strings"
@@ -109,7 +110,8 @@ func forward(from string, msg []byte) error {
 			return fmt.Errorf("error overriding From header: %s", err.Error())
 		}
 
-		from = config.SMTPForwardConfig.OverrideFrom
+		// override-from is kept as the parsed address, which is quoted again to be the envelope sender
+		from = tools.EnvelopeAddress(&mail.Address{Address: config.SMTPForwardConfig.OverrideFrom})
 	}
 
 	// after override-from, so the return-path is the envelope sender
@@ -127,6 +129,10 @@ func forward(from string, msg []byte) error {
 		if err != nil {
 			return fmt.Errorf("error prefixing Subject header: %s", err.Error())
 		}
+	}
+
+	if from, err = envelopeSender(from); err != nil {
+		return err
 	}
 
 	if err = c.Mail(from); err != nil {

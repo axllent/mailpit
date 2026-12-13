@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/mail"
 	"regexp"
 	"sort"
 	"strings"
@@ -25,20 +26,21 @@ const (
 	// so without a limit one message can create tens of thousands.
 	MaxTagsPerMessage = 100
 
-	// maxRawXTags is how many entries of an X-Tags header are looked at. Entries are cleaned and
-	// de-duplicated, so this is a multiple of MaxTagsPerMessage, which stops a very long header
-	// costing more to read than the tags that can be kept.
-	maxRawXTags = MaxTagsPerMessage * 10
+	// maxRawTags is how many entries of an X-Tags header, and how many plus-address tags of a
+	// message, are looked at. Entries are cleaned and de-duplicated, so this is a multiple of
+	// MaxTagsPerMessage, which stops a very long header or address costing more to read than the
+	// tags that can be kept.
+	maxRawTags = MaxTagsPerMessage * 10
 )
 
-// xTagsFromHeader returns the first maxRawXTags comma-separated entries of an X-Tags header. The header is only
+// xTagsFromHeader returns the first maxRawTags comma-separated entries of an X-Tags header. The header is only
 // split as far as that, as splitting all of it makes a slice of every entry (16 bytes each, so a 40 MiB header of
 // commas was over 600 MiB) before any could be dropped.
 func xTagsFromHeader(hdr string) []string {
-	xTags := strings.SplitN(strings.TrimSpace(hdr), ",", maxRawXTags+1)
-	if len(xTags) > maxRawXTags {
+	xTags := strings.SplitN(strings.TrimSpace(hdr), ",", maxRawTags+1)
+	if len(xTags) > maxRawTags {
 		// the last is the rest of the header, which is not split
-		xTags = xTags[:maxRawXTags]
+		xTags = xTags[:maxRawTags]
 	}
 
 	return xTags
@@ -361,30 +363,37 @@ func findTagsInRawMessage(message *[]byte) []string {
 	return tags
 }
 
-// Returns tags found in email plus addresses (eg: test+tagname@example.com)
+// Returns tags found in email plus addresses (eg: test+tagname@example.com).
+//
+// At most maxRawTags are returned, for all the addresses together, and each address is only split as far as that:
+// splitting all of it makes a slice of every entry (16 bytes each, and each one is cleaned later) before any could be
+// dropped, so an address of millions of "+" used about 1 GiB.
 func (d Metadata) tagsFromPlusAddresses() []string {
+	addresses := make([]*mail.Address, 0, len(d.To)+len(d.Cc)+len(d.Bcc)+1)
+	addresses = append(addresses, d.To...)
+	addresses = append(addresses, d.Cc...)
+	addresses = append(addresses, d.Bcc...)
+	addresses = append(addresses, d.From)
+
 	tags := []string{}
-	for _, c := range d.To {
-		matches := addressPlusRe.FindAllStringSubmatch(c.Address, 1)
-		if len(matches) == 1 {
-			tags = append(tags, strings.Split(matches[0][2], "+")...)
+	for _, a := range addresses {
+		left := maxRawTags - len(tags)
+		if left <= 0 {
+			break
 		}
-	}
-	for _, c := range d.Cc {
-		matches := addressPlusRe.FindAllStringSubmatch(c.Address, 1)
-		if len(matches) == 1 {
-			tags = append(tags, strings.Split(matches[0][2], "+")...)
+		if a == nil {
+			continue
 		}
-	}
-	for _, c := range d.Bcc {
-		matches := addressPlusRe.FindAllStringSubmatch(c.Address, 1)
-		if len(matches) == 1 {
-			tags = append(tags, strings.Split(matches[0][2], "+")...)
+		matches := addressPlusRe.FindStringSubmatch(a.Address)
+		if matches == nil {
+			continue
 		}
-	}
-	matches := addressPlusRe.FindAllStringSubmatch(d.From.Address, 1)
-	if len(matches) == 1 {
-		tags = append(tags, strings.Split(matches[0][2], "+")...)
+		parts := strings.SplitN(matches[2], "+", left+1)
+		if len(parts) > left {
+			// the last is the rest of the address, which is not split
+			parts = parts[:left]
+		}
+		tags = append(tags, parts...)
 	}
 
 	return tools.SetTagCasing(tags)

@@ -77,7 +77,7 @@ func TestInlineImagesRewrites(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			msg.HTML = tc.html
-			if got := linkInlineImages(msg); got != tc.want {
+			if got := mustLinkInlineImages(t, msg); got != tc.want {
 				t.Fatalf("got  %s\nwant %s", got, tc.want)
 			}
 		})
@@ -85,16 +85,16 @@ func TestInlineImagesRewrites(t *testing.T) {
 
 	// the first part with a Content-ID is the one it links to: the inline parts before the attachments, then in order
 	msg.HTML = `<img src="cid:logo">`
-	if got := linkInlineImages(msg); !strings.Contains(got, partURL("1")) {
+	if got := mustLinkInlineImages(t, msg); !strings.Contains(got, partURL("1")) {
 		t.Fatalf("the link is not to the first part with the Content-ID: %s", got)
 	}
 	msg.Inline = nil
-	if got := linkInlineImages(msg); !strings.Contains(got, partURL("5")) {
+	if got := mustLinkInlineImages(t, msg); !strings.Contains(got, partURL("5")) {
 		t.Fatalf("the link is not to the attachment when there is no inline part: %s", got)
 	}
 
 	// a message with no Content-IDs is returned as it was
-	if got := linkInlineImages(message(`<img src="cid:logo">`, []storage.Attachment{part("1", "")})); got != `<img src="cid:logo">` {
+	if got := mustLinkInlineImages(t, message(`<img src="cid:logo">`, []storage.Attachment{part("1", "")})); got != `<img src="cid:logo">` {
 		t.Fatalf("got %s", got)
 	}
 }
@@ -115,7 +115,7 @@ func TestInlineImagesDifferences(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			msg.HTML = tc.html
-			if got := linkInlineImages(msg); got != tc.want {
+			if got := mustLinkInlineImages(t, msg); got != tc.want {
 				t.Fatalf("now:  %s\nwant: %s", got, tc.want)
 			}
 			if was := referenceLinkInlineImages(msg); was != tc.was {
@@ -189,7 +189,7 @@ func TestInlineImagesSameAsBefore(t *testing.T) {
 		}
 
 		msg := message(html.String(), inline, attachments...)
-		got, want := linkInlineImages(msg), referenceLinkInlineImages(msg)
+		got, want := mustLinkInlineImages(t, msg), referenceLinkInlineImages(msg)
 		if got != want {
 			t.Fatalf("case %d\nhtml: %s\ngot:  %s\nwant: %s", cases, msg.HTML, got, want)
 		}
@@ -240,6 +240,8 @@ func TestViewHTMLRewritesInlineImages(t *testing.T) {
 // references to one part took 93 seconds, 1500 parts took 15 times as long as 100) are the same size here and take
 // milliseconds. The limits are generous (a machine which is slow, or the race detector, is 20 times slower).
 func TestInlineImagesTimeIsInProportionToTheHTML(t *testing.T) {
+	unlimitedCIDLinkGrowth(t)
+
 	many := make([]storage.Attachment, 5000)
 	for i := range many {
 		many[i] = part(fmt.Sprint("p", i), fmt.Sprintf("id-%d", i))
@@ -269,7 +271,7 @@ func TestInlineImagesTimeIsInProportionToTheHTML(t *testing.T) {
 			done := make(chan time.Duration, 1)
 			go func() {
 				start := time.Now()
-				_ = linkInlineImages(tc)
+				_, _ = linkInlineImages(tc)
 				done <- time.Since(start)
 			}()
 
@@ -289,13 +291,15 @@ func TestInlineImagesTimeIsInProportionToTheHTML(t *testing.T) {
 // And it grows with the HTML, not with the square of it: the time for four times as much is about four times, where
 // reading it again for each reference made it sixteen times as long.
 func TestInlineImagesTimeGrowsInStep(t *testing.T) {
+	unlimitedCIDLinkGrowth(t)
+
 	timeOf := func(refs int) time.Duration {
 		msg := message(strings.Repeat(`<img src="cid:logo">`, refs), []storage.Attachment{part("1", "logo")})
 
 		best := time.Hour
 		for range 5 {
 			start := time.Now()
-			_ = linkInlineImages(msg)
+			_, _ = linkInlineImages(msg)
 			best = min(best, time.Since(start))
 		}
 
@@ -323,7 +327,7 @@ func TestInlineImagesOnlyChangesTheLinks(t *testing.T) {
 		html := sb.String()
 
 		msg := message(html, []storage.Attachment{part("1", "logo"), part("2", "a"), part("3", "B")})
-		got := linkInlineImages(msg)
+		got := mustLinkInlineImages(t, msg)
 
 		// put the "cid:<ID>" back where each URL is, and it must be the HTML
 		back := got
@@ -347,7 +351,7 @@ func FuzzInlineImages(f *testing.F) {
 		m := *msg
 		m.HTML = html
 
-		got := linkInlineImages(&m)
+		got := mustLinkInlineImages(t, &m)
 
 		// it never takes anything away other than the links, and the URLs are all that is added
 		if len(got) > len(html)+(strings.Count(html, "cid:")+strings.Count(strings.ToLower(html), "cid:"))*len(partURL("3")) {
@@ -393,7 +397,7 @@ func FuzzInlineImagesSameAsBefore(f *testing.F) {
 
 		m := *msg
 		m.HTML = html.String()
-		if got, want := linkInlineImages(&m), referenceLinkInlineImages(&m); got != want {
+		if got, want := mustLinkInlineImages(t, &m), referenceLinkInlineImages(&m); got != want {
 			t.Fatalf("html: %s\ngot:  %s\nwant: %s", m.HTML, got, want)
 		}
 	})

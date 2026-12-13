@@ -138,6 +138,16 @@ func extractTextLinks(msg *storage.Message, c *linkCollector) {
 	}
 }
 
+// httpLink returns the value of an attribute without the leading and trailing spaces and control characters which a
+// browser ignores, and whether it is then an http or https link. A value which only had a link in it was checked as
+// it was, and shown as a link in the web UI, such as "javascript:alert(1)//http://example.com".
+func httpLink(v string) (string, bool) {
+	v = strings.TrimFunc(v, func(r rune) bool { return r <= ' ' })
+	lower := strings.ToLower(v)
+
+	return v, (strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")) && linkRe.MatchString(v)
+}
+
 func extractHTMLLinks(msg *storage.Message, c *linkCollector) {
 	if c.full() {
 		return
@@ -157,8 +167,12 @@ func extractHTMLLinks(msg *storage.Message, c *linkCollector) {
 		{"img[src]", "src"},
 	} {
 		for _, node := range doc.Find(sel.selector).Nodes {
-			l, err := tools.GetHTMLAttributeVal(node, sel.attr)
-			if err != nil || !linkRe.MatchString(l) {
+			v, err := tools.GetHTMLAttributeVal(node, sel.attr)
+			if err != nil {
+				continue
+			}
+			l, ok := httpLink(v)
+			if !ok {
 				continue
 			}
 			if !c.add(l) {

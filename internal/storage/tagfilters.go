@@ -52,7 +52,7 @@ func LoadTagFilters() {
 			continue
 		}
 
-		stmt, err := searchQueryBuilder(match, "")
+		stmt, err := searchQueryBuilder(match, "", true)
 		if err != nil {
 			logger.Log().Warnf("[tags] ignoring tag item \"%s\": %s", match, err.Error())
 			continue

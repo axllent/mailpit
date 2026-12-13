@@ -384,7 +384,7 @@ func TestNormaliseLineBreaks(t *testing.T) {
 
 func TestNormaliseLineBreaksMatchesReference(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
-	pieces := []string{"\r\n", "\r\n", "\n", "\r", "\r\r\n", "\r\r\r\n", " ", "a", "bc", ".", "\r\n.\r\n", "\r.\r\n", "\n.\n", "é", "\x00", "From: a", "\r\n\r\n"}
+	pieces := []string{"\r\n", "\r\n", "\n", "\r", "\r\r\r", "\r\r\n", "\r\r\r\n", " ", "a", "bc", ".", "\r\n.\r\n", "\r.\r\n", "\n.\n", "é", "\x00", "From: a", "\r\n\r\n"}
 
 	for range 100000 {
 		var b strings.Builder
@@ -440,6 +440,39 @@ func TestNormaliseLineBreaksLargeMessage(t *testing.T) {
 		}
 		if len(got) < len(msg) {
 			t.Errorf("%s: the message is shorter", shape.name)
+		}
+	}
+}
+
+// A run of <CR>s on their own in the body was quadratic, as each was a line break which scanned the rest of the run
+// (256 KiB of them took about 15 seconds, and a message which is forwarded or relayed is normalised as it is
+// received). The controls are a run of <CR><LF>s and of <LF>s of the same size, and the run in the headers, where
+// it is text.
+func TestNormaliseLineBreaksRunOfBareCR(t *testing.T) {
+	const n = 256 << 10
+	for _, shape := range []struct {
+		name, in, want string
+		sending        bool
+	}{
+		{"bare CR run in the body", "a: b\r\n\r\n" + strings.Repeat("\r", n) + "x", "a: b\r\n\r\n" + strings.Repeat("\r\n", n) + "x", false},
+		{"bare CR run in the body, sending", "a: b\r\n\r\n" + strings.Repeat("\r", n) + "x", "a: b\r\n\r\n" + strings.Repeat("\r\n", n) + "x", true},
+		{"CRLF run in the body", "a: b\r\n\r\n" + strings.Repeat("\r\n", n/2) + "x", "a: b\r\n\r\n" + strings.Repeat("\r\n", n/2) + "x", false},
+		{"LF run in the body", "a: b\r\n\r\n" + strings.Repeat("\n", n) + "x", "a: b\r\n\r\n" + strings.Repeat("\r\n", n) + "x", false},
+		{"bare CR run in the headers, sending", "a: b" + strings.Repeat("\r", n) + "c\r\n\r\nx", "a: b" + strings.Repeat(" ", n) + "c\r\n\r\nx", true},
+	} {
+		start := time.Now()
+		var got []byte
+		if shape.sending {
+			got, _ = NormaliseForSending([]byte(shape.in))
+		} else {
+			got, _ = NormaliseLineBreaks([]byte(shape.in))
+		}
+		// a millisecond or so, and several times that with the race detector
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: %d bytes took %v", shape.name, len(shape.in), d)
+		}
+		if string(got) != shape.want {
+			t.Errorf("%s: wrong result (%d bytes, want %d)", shape.name, len(got), len(shape.want))
 		}
 	}
 }

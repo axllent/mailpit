@@ -2,6 +2,7 @@ package apiv1
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,6 +19,15 @@ import (
 // takes about ten times its size in memory (more for a document of many small tags), and the largest HTML part
 // in a mailbox of 153,000 real messages was 1 MiB. It is a variable for the tests.
 var maxRenderHTMLBytes = 10 << 20
+
+// maxCIDLinkGrowth is the most which linking the inline images may add to the HTML. Each "cid:<Content-ID>" is
+// replaced with the address of its part, which is many times longer (and the ID of a part is as long as it is
+// nested deep), and the HTML can name a Content-ID as many times as it likes: a 1 MB message became 69 MB. A
+// real message names its images a few times, adding a few kilobytes. It is a variable for the tests.
+var maxCIDLinkGrowth = 1 << 20
+
+// errCIDLinksTooLarge is returned when linking the inline images would add more than maxCIDLinkGrowth
+var errCIDLinksTooLarge = errors.New("linking the inline images would make the HTML too large")
 
 // GetMessageHTML (method: GET) returns a rendered version of a message's HTML part
 func GetMessageHTML(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +58,13 @@ func GetMessageHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	htmlStr := linkInlineImages(msg)
+	htmlStr, err := linkInlineImages(msg)
+	if err != nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = fmt.Fprint(w, "The HTML of this message is too large to render (it links its inline images too many times)")
+		return
+	}
 
 	// If embed=1 is set, then we will add target="_blank" and rel="noreferrer noopener" to all links.
 	// This parses the whole document, so it waits for its turn (as removing the redirects does).
@@ -164,7 +180,7 @@ func GetMessageText(w http.ResponseWriter, r *http.Request) {
 // again for every Content-ID (with a regular expression of its own), and rewritten again for every reference
 // found: a message of 400 inline parts took 11 seconds, and one of 80,000 references to one part 93 seconds, for a
 // single request to view it.
-func linkInlineImages(msg *storage.Message) string {
+func linkInlineImages(msg *storage.Message) (string, error) {
 	// the URL of the part for each Content-ID (in lower case, as they are not case sensitive), the inline parts
 	// coming first and then the attachments, and the first for a Content-ID being the one which is used
 	urls := map[string]string{}
@@ -183,10 +199,10 @@ func linkInlineImages(msg *storage.Message) string {
 	}
 
 	if len(urls) == 0 {
-		return msg.HTML
+		return msg.HTML, nil
 	}
 
-	return rewriteCIDLinks(msg.HTML, urls)
+	return rewriteCIDLinks(msg.HTML, urls, maxCIDLinkGrowth)
 }
 
 // cidTerminators end a Content-ID which is not in quotes: white space, the end of a tag (or of an empty one, as in
@@ -201,10 +217,14 @@ const cidTerminators = " \t\r\n\f>\"'/;"
 // the HTML is read on from the end of it, so no part of it is read twice by this. (A quote which is not closed is
 // the last of its kind, as another would close it, so the search for one to the end of the HTML is made once for
 // each kind of quote.)
-func rewriteCIDLinks(html string, urls map[string]string) string {
+//
+// The result is at most maxGrowth longer than the HTML. If it would be longer, errCIDLinksTooLarge is returned
+// before it is.
+func rewriteCIDLinks(html string, urls map[string]string, maxGrowth int) (string, error) {
 	var out strings.Builder
-	last := 0 // what is before this has been written to out (or is not to be changed)
-	i := 0    // where the search is
+	last := 0   // what is before this has been written to out (or is not to be changed)
+	i := 0      // where the search is
+	growth := 0 // how much longer than the HTML out is
 
 	for i < len(html) {
 		eq := strings.IndexByte(html[i:], '=')
@@ -243,6 +263,11 @@ func rewriteCIDLinks(html string, urls map[string]string) string {
 		}
 
 		if url, ok := urls[strings.ToLower(html[start:end])]; ok {
+			// "cid:<Content-ID>" is replaced with the url
+			growth += len(url) - (end - (start - len("cid:")))
+			if growth > maxGrowth {
+				return "", errCIDLinksTooLarge
+			}
 			if last == 0 {
 				out.Grow(len(html))
 			}
@@ -255,10 +280,10 @@ func rewriteCIDLinks(html string, urls map[string]string) string {
 	}
 
 	if last == 0 {
-		return html
+		return html, nil
 	}
 
 	out.WriteString(html[last:])
 
-	return out.String()
+	return out.String(), nil
 }

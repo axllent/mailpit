@@ -64,8 +64,14 @@ func SaveToDatabase(origin net.Addr, from string, to []string, data []byte, smtp
 		return "", invalidHeadersError(err)
 	}
 
+	// Only the header is used (its values are copies), and msg must not be used below. The body of the parsed message
+	// reads from data, so keeping msg kept the message as it was received in memory until it was stored, as well as the
+	// copy which changing a header below makes (nearly every message has its Return-Path set): twice what the receive
+	// limit counts. See TestReceivedMessageIsHeldOnce.
+	header := msg.Header
+
 	// check / set the Return-Path based on SMTP from
-	returnPath := strings.Trim(msg.Header.Get("Return-Path"), "<>")
+	returnPath := strings.Trim(header.Get("Return-Path"), "<>")
 	if returnPath != from {
 		data, err = tools.SetMessageHeader(data, "Return-Path", "<"+from+">")
 		if err != nil {
@@ -76,7 +82,7 @@ func SaveToDatabase(origin net.Addr, from string, to []string, data []byte, smtp
 		}
 	}
 
-	messageID := strings.Trim(msg.Header.Get("Message-ID"), "<>")
+	messageID := strings.Trim(header.Get("Message-ID"), "<>")
 
 	// add a message ID if not set
 	if messageID == "" {
@@ -125,7 +131,7 @@ func SaveToDatabase(origin net.Addr, from string, to []string, data []byte, smtp
 	}
 
 	// build array of all addresses in the header to compare to the []to array
-	emails, hasBccHeader := scanAddressesInHeader(msg.Header)
+	emails, hasBccHeader := scanAddressesInHeader(header)
 
 	missingAddresses := []string{}
 	for _, a := range to {
@@ -142,7 +148,7 @@ func SaveToDatabase(origin net.Addr, from string, to []string, data []byte, smtp
 
 	// add missing email addresses to Bcc (eg: Laravel doesn't include these in the headers)
 	if len(missingAddresses) > 0 {
-		data, err = addBccAddresses(data, msg.Header, hasBccHeader, missingAddresses)
+		data, err = addBccAddresses(data, header, hasBccHeader, missingAddresses)
 		if err != nil {
 			logger.Log().Warnf("[smtpd] error adding the Bcc recipients: %s", err.Error())
 			stats.LogSMTPRejected()
@@ -163,7 +169,7 @@ func SaveToDatabase(origin net.Addr, from string, to []string, data []byte, smtp
 
 	data = nil // avoid memory leaks
 
-	subject := msg.Header.Get("Subject")
+	subject := header.Get("Subject")
 	logger.Log().Debugf("[smtpd] received (%s) from:%s subject:%q", cleanIP(origin), from, subject)
 
 	return id, err
@@ -304,76 +310,9 @@ func listenAndServe(addr string, handler MsgIDHandler, authHandler AuthHandler) 
 	socketAddr, perm, isSocket := tools.UnixSocket(addr)
 
 	Debug = true // to enable Mailpit logging
-	srv := &Server{
-		Addr:                     addr,
-		MsgIDHandler:             handler,
-		HandlerRcpt:              handlerRcpt,
-		AppName:                  "Mailpit",
-		Hostname:                 "",
-		AuthHandler:              nil,
-		AuthRequired:             false,
-		MaxRecipients:            config.SMTPMaxRecipients,
-		IgnoreRejectedRecipients: config.SMTPIgnoreRejectedRecipients,
-		DisableReverseDNS:        DisableReverseDNS,
-		LogRead: func(remoteIP, verb, line string) {
-			logger.Log().Debugf("[smtpd] %s (%s) %s", verbLogTranslator(verb), remoteIP, line)
-		},
-		LogWrite: func(remoteIP, verb, line string) {
-			if warningResponse.MatchString(line) {
-				logger.Log().Warnf("[smtpd] %s (%s) %s", verbLogTranslator(verb), remoteIP, line)
-				websockets.BroadCastClientError("warning", "smtpd", remoteIP, line)
-			} else if errorResponse.MatchString(line) {
-				logger.Log().Errorf("[smtpd] %s (%s) %s", verbLogTranslator(verb), remoteIP, line)
-				websockets.BroadCastClientError("error", "smtpd", remoteIP, line)
-			} else {
-				logger.Log().Debugf("[smtpd] %s (%s) %s", verbLogTranslator(verb), remoteIP, line)
-			}
-		},
-	}
-
-	if config.MaxMessageSize > 0 {
-		srv.MaxSize = config.MaxMessageSize * 1024 * 1024
-	}
-
-	if config.Label != "" {
-		srv.AppName = fmt.Sprintf("Mailpit (%s)", config.Label)
-	}
-
-	if config.SMTPAuthAllowInsecure {
-		srv.AuthMechs = map[string]bool{
-			"CRAM-MD5": false,
-			"PLAIN":    true,
-			"LOGIN":    true,
-		}
-	}
-
-	if auth.SMTPCredentials != nil {
-		srv.AuthMechs = map[string]bool{
-			"CRAM-MD5": false,
-			"PLAIN":    true,
-			"LOGIN":    true,
-		}
-		srv.AuthHandler = authHandler
-		srv.AuthRequired = true
-	} else if config.SMTPAuthAcceptAny {
-		srv.AuthMechs = map[string]bool{
-			"CRAM-MD5": false,
-			"PLAIN":    true,
-			"LOGIN":    true,
-		}
-		srv.AuthHandler = authHandlerAny
-	}
-
-	if config.SMTPTLSCert != "" {
-		srv.TLSRequired = config.SMTPRequireSTARTTLS
-		srv.TLSListener = config.SMTPRequireTLS // if true overrules srv.TLSRequired
-		if err := srv.ConfigureTLS(config.SMTPTLSCert, config.SMTPTLSKey); err != nil {
-			return err
-		}
-		// ConfigureTLS disables session tickets, see there for why
-		if config.SMTPTLSSessionTickets {
-			srv.TLSConfig.SessionTicketsDisabled = false
-		}
+	srv, err := newServer(addr, handler, authHandler)
+	if err != nil {
+		return err
 	}
 
 	if isSocket {
@@ -410,6 +349,76 @@ func listenAndServe(addr string, handler MsgIDHandler, authHandler AuthHandler) 
 	}
 
 	return srv.ListenAndServe()
+}
+
+// newServer returns the SMTP server as the configuration has it.
+func newServer(addr string, handler MsgIDHandler, authHandler AuthHandler) (*Server, error) {
+	srv := &Server{
+		Addr:                     addr,
+		MsgIDHandler:             handler,
+		HandlerRcpt:              handlerRcpt,
+		AppName:                  "Mailpit",
+		Hostname:                 "",
+		AuthHandler:              nil,
+		AuthRequired:             false,
+		MaxRecipients:            config.SMTPMaxRecipients,
+		IgnoreRejectedRecipients: config.SMTPIgnoreRejectedRecipients,
+		DisableReverseDNS:        DisableReverseDNS,
+		LogRead: func(remoteIP, verb, line string) {
+			logger.Log().Debugf("[smtpd] %s (%s) %s", verbLogTranslator(verb), remoteIP, line)
+		},
+		LogWrite: func(remoteIP, verb, line string) {
+			if warningResponse.MatchString(line) {
+				logger.Log().Warnf("[smtpd] %s (%s) %s", verbLogTranslator(verb), remoteIP, line)
+				websockets.BroadCastClientError("warning", "smtpd", remoteIP, line)
+			} else if errorResponse.MatchString(line) {
+				logger.Log().Errorf("[smtpd] %s (%s) %s", verbLogTranslator(verb), remoteIP, line)
+				websockets.BroadCastClientError("error", "smtpd", remoteIP, line)
+			} else {
+				logger.Log().Debugf("[smtpd] %s (%s) %s", verbLogTranslator(verb), remoteIP, line)
+			}
+		},
+	}
+
+	if config.MaxMessageSize > 0 {
+		srv.MaxSize = config.MaxMessageSize * 1024 * 1024
+	}
+
+	if config.Label != "" {
+		srv.AppName = fmt.Sprintf("Mailpit (%s)", config.Label)
+	}
+
+	// PLAIN and LOGIN send the password as it is, so the server only offers them inside TLS (RFC 4954 section 4), unless
+	// insecure authentication is allowed. They were always offered, which with --smtp-auth-accept-any and a certificate
+	// (where STARTTLS is not required, as it is with a password file) asked clients to send their password in clear text.
+	authMechs := map[string]bool{"CRAM-MD5": false}
+	if config.SMTPAuthAllowInsecure {
+		authMechs["PLAIN"] = true
+		authMechs["LOGIN"] = true
+	}
+
+	if auth.SMTPCredentials != nil {
+		srv.AuthMechs = authMechs
+		srv.AuthHandler = authHandler
+		srv.AuthRequired = true
+	} else if config.SMTPAuthAcceptAny {
+		srv.AuthMechs = authMechs
+		srv.AuthHandler = authHandlerAny
+	}
+
+	if config.SMTPTLSCert != "" {
+		srv.TLSRequired = config.SMTPRequireSTARTTLS
+		srv.TLSListener = config.SMTPRequireTLS // if true overrules srv.TLSRequired
+		if err := srv.ConfigureTLS(config.SMTPTLSCert, config.SMTPTLSKey); err != nil {
+			return nil, err
+		}
+		// ConfigureTLS disables session tickets, see there for why
+		if config.SMTPTLSSessionTickets {
+			srv.TLSConfig.SessionTicketsDisabled = false
+		}
+	}
+
+	return srv, nil
 }
 
 func cleanIP(i net.Addr) string {

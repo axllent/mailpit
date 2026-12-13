@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -144,10 +143,16 @@ func InitDB() error {
 	p := config.Database
 
 	if p == "" {
-		// when no path is provided then we create a temporary file
-		// which will get deleted on Close(), SIGINT or SIGTERM
-		p = fmt.Sprintf("%s-%d.db", path.Join(os.TempDir(), "mailpit"), time.Now().UnixNano())
-		// delete the Unix socket file on exit
+		// When no path is provided then we create a temporary file, which will get deleted on Close(), SIGINT or
+		// SIGTERM. It is in the shared temporary directory, so only this user can read it (SQLite gives its -wal and
+		// -shm files the same permissions), as it holds all the mail. It was readable by every user, and as its name
+		// could be guessed, a file (or a link) another user made there first would have been used.
+		f, err := os.CreateTemp("", "mailpit-*.db")
+		if err != nil {
+			return fmt.Errorf("[db] %s", err.Error())
+		}
+		_ = f.Close()
+		p = f.Name()
 		AddTempFile(p)
 		sqlDriver = "sqlite"
 		dsn = p
