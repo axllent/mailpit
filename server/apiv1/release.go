@@ -118,11 +118,12 @@ func ReleaseMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from := fromAddresses[0].Address
+	// the envelope address, as the recipients are, so a quoted local part keeps its quotes
+	from := tools.EnvelopeAddress(fromAddresses[0])
 
 	// if sender is used, then change from to the sender
 	if senders, err := tools.AddressList(m.Header, "Sender"); err == nil && len(senders) > 0 {
-		from = senders[0].Address
+		from = tools.EnvelopeAddress(senders[0])
 	}
 
 	msg, err = tools.RemoveMessageHeaders(msg, []string{"Bcc"})
