@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/axllent/mailpit/config"
 	"github.com/axllent/mailpit/internal/logger"
 	"github.com/axllent/mailpit/internal/tools"
+	"github.com/vanng822/css"
 	"github.com/vanng822/go-premailer/premailer"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -37,16 +39,18 @@ func runCSSTests(ctx context.Context, doc *goquery.Document) ([]Warning, int, er
 
 	cssCode := collectStyleCSS(doc)
 
-	// merge all CSS inline, unless there is no CSS to merge or the document is so large
-	// that doing so would take an unreasonable amount of CPU
+	// merge all CSS inline, unless there is no CSS to merge, the document is so large that
+	// doing so would take an unreasonable amount of CPU, or it would add too much to the elements
 	if cssCode == "" {
 		// nothing to merge
-	} else if elements := len(doc.Find("*").Nodes); mergeWithinBudget(elements, len(cssCode)) {
-		if err := mergeInlineCSS(doc); err != nil {
-			return results, totalTests, err
-		}
-	} else {
+	} else if elements := len(doc.Find("*").Nodes); !mergeWithinBudget(elements, len(cssCode)) {
 		logger.Log().Warnf("[html-check] skipping merging of CSS into elements, the HTML is too large (%d elements, %d bytes of CSS)", elements, len(cssCode))
+	} else if merged, err := mergedStyleBytes(ctx, doc, maxMergedStyleBytes); err != nil {
+		return results, totalTests, err
+	} else if merged > maxMergedStyleBytes {
+		logger.Log().Warnf("[html-check] skipping merging of CSS into elements, it would add over %d bytes of styles to them", maxMergedStyleBytes)
+	} else if err := mergeInlineCSS(doc); err != nil {
+		return results, totalTests, err
 	}
 
 	inlineStyleResults := testInlineStyles(doc)
@@ -114,6 +118,94 @@ const maxMergeWork int64 = 1_000_000_000
 // mergeWithinBudget returns true if merging the CSS into the elements is within the work limit.
 func mergeWithinBudget(elements, cssBytes int) bool {
 	return int64(elements)*int64(cssBytes) <= maxMergeWork
+}
+
+// maxMergedStyleBytes is the most bytes of declarations which merging may copy into the elements. Each
+// rule is copied into every element it matches, so a single rule matching every element adds the whole
+// stylesheet to each of them: 100 elements and 1 MB of CSS took 655 MiB and about ten minutes, as the
+// inline style tests afterwards scan every style (about 5 seconds per MiB). maxMergeWork can not tell
+// that apart from a real email, whose rules each match a few elements: in real emails merging adds at
+// most about a third of the size of the HTML, so this is several times that of the largest (1 MiB).
+const maxMergedStyleBytes = 1024 * 1024
+
+var (
+	// The selectors which premailer leaves out of the merge (see premailer.go in go-premailer), so they
+	// are not counted. TestMergedStyleBytesMatchesPremailer fails if the two drift apart.
+	premailerUnmergeableRe = regexp.MustCompile(`(?i)\:{1,2}(visited|active|hover|focus|link|root|in-range|invalid|valid|after|before|selection|target|first\-(line|letter))|^\@`)
+	premailerUnsupportedRe = regexp.MustCompile(`(?i)\:(checked|disabled|enabled|lang)`)
+)
+
+// mergedStyleBytes returns how many bytes of declarations mergeInlineCSS would copy into the elements of
+// the document, counting each rule once for every element it matches. It stops counting once over limit.
+// It collects the rules as premailer does, and matches their selectors with the <style> elements which
+// premailer would remove taken out, as it does, so that the document is the same. They are put back after.
+func mergedStyleBytes(ctx context.Context, doc *goquery.Document, limit int) (int, error) {
+	type detached struct{ node, parent, next *html.Node }
+
+	sheets := []string{}
+	removed := []detached{}
+
+	doc.Find("style:not([data-premailer='ignore'])").Each(func(_ int, s *goquery.Selection) {
+		if media, exist := s.Attr("media"); exist && media != "all" {
+			return
+		}
+		sheets = append(sheets, s.Text())
+
+		n := s.Nodes[0]
+		if n.Parent != nil {
+			removed = append(removed, detached{n, n.Parent, n.NextSibling})
+			n.Parent.RemoveChild(n)
+		}
+	})
+
+	// put them back in reverse order, so each one's next sibling is in place when it is
+	defer func() {
+		for i := len(removed) - 1; i >= 0; i-- {
+			d := removed[i]
+			d.parent.InsertBefore(d.node, d.next)
+		}
+	}()
+
+	total := 0
+	for _, sheet := range sheets {
+		for _, rule := range css.Parse(sheet).GetCSSRuleList() {
+			if err := ctx.Err(); err != nil {
+				return total, err
+			}
+			if rule.Type != css.STYLE_RULE || rule.Style.Selector == nil {
+				continue
+			}
+
+			// what each match adds: "property:value" and its separator, with " !important" kept
+			size := 0
+			for _, s := range rule.Style.Styles {
+				if s == nil || s.Value == nil {
+					continue
+				}
+				size += len(s.Property) + len(s.Value.Text()) + 2
+				if s.Important {
+					size += len(" !important")
+				}
+			}
+			if size == 0 {
+				continue
+			}
+
+			for _, selector := range strings.Split(rule.Style.Selector.Text(), ",") {
+				if premailerUnmergeableRe.MatchString(selector) || premailerUnsupportedRe.MatchString(selector) ||
+					strings.Contains(selector, "*") {
+					continue
+				}
+
+				total += doc.Find(selector).Length() * size
+				if total > limit {
+					return total, nil
+				}
+			}
+		}
+	}
+
+	return total, nil
 }
 
 // collectStyleCSS returns the content of all <style> elements concatenated.

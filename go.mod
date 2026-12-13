@@ -22,6 +22,7 @@ require (
 	github.com/swaggest/jsonschema-go v0.3.79
 	github.com/swaggest/openapi-go v0.2.61
 	github.com/tg123/go-htpasswd v1.2.5
+	github.com/vanng822/css v1.0.1
 	github.com/vanng822/go-premailer v1.39.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.49.0
@@ -56,7 +57,6 @@ require (
 	github.com/ssor/bom v0.0.0-20170718123548-6386211fdfcf // indirect
 	github.com/swaggest/refl v1.4.0 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
-	github.com/vanng822/css v1.0.1 // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
