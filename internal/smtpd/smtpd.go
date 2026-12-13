@@ -1174,7 +1174,7 @@ func (s *session) readChunks() (*dataBuffer, error) {
 		return nil, err
 	}
 
-	atLineStart := true
+	lines := newDataLines()
 	for {
 		if s.srv.Timeout > 0 {
 			_ = s.conn.SetReadDeadline(time.Now().Add(s.srv.Timeout))
@@ -1188,21 +1188,20 @@ func (s *session) readChunks() (*dataBuffer, error) {
 		}
 		complete := err == nil
 
-		if atLineStart {
-			// Handle end of data denoted by lone period (\r\n.\r\n)
-			if complete && bytes.Equal(fragment, []byte(".\r\n")) {
-				return d, nil
-			}
-			// Remove leading period (RFC 5321 section 4.5.2)
-			if fragment[0] == '.' {
-				fragment = fragment[1:]
-			}
+		if lines.isEnd(fragment, complete) {
+			return d, nil
 		}
+		read := fragment
+		if lines.start && !lines.isPeriodLine(fragment, complete) && fragment[0] == '.' {
+			// Remove leading period (RFC 5321 section 4.5.2)
+			fragment = fragment[1:]
+		}
+		lines.next(read, complete)
 
 		// The size of what has been read with this piece, which is more than the message is going to be
 		if s.srv.MaxSize > 0 && d.size+len(fragment) > s.srv.MaxSize {
 			s.releaseData()
-			s.drainData(complete)
+			s.drainData(lines)
 			return nil, maxSizeExceeded(s.srv.MaxSize)
 		}
 
@@ -1210,19 +1209,58 @@ func (s *session) readChunks() (*dataBuffer, error) {
 			// too many messages are being received: the rest of this one is read (and not kept) so the client
 			// can try again, as it is for a message which is too large
 			s.releaseData()
-			s.drainData(complete)
+			s.drainData(lines)
 			return nil, insufficientStorageError{}
 		}
-
-		atLineStart = complete
 	}
+}
+
+// dataLines follows where the lines of message data start, as it is read in pieces with ReadSlice.
+//
+// The data ends with a line which is only a period after a <CR><LF> (RFC 5321 section 4.1.1.4), and only after a
+// <CR><LF>, as Postfix (smtpd_forbid_bare_newline) does: a line which ends with a <LF> on its own is still a line,
+// but "<LF>.<CR><LF>" is not the end of the data. It used to be, so what followed it was read as commands, which is
+// SMTP smuggling: a server before this one which does not take a <LF> on its own as a line break passes the whole
+// of it on as one message, which this server then read as two, the second from whoever the sender chose. A line
+// which is only a period and does not end the data is kept as it is.
+type dataLines struct {
+	start  bool // the next piece starts a line
+	crlf   bool // the line before ended with <CR><LF>
+	lastCR bool // the piece before ended with <CR>, which can be split from its <LF>
+}
+
+// newDataLines is for the start of the data, which follows the <CR><LF> of the DATA command.
+func newDataLines() dataLines {
+	return dataLines{start: true, crlf: true}
+}
+
+// isPeriodLine reports whether the piece is a line which is only a period.
+func (l dataLines) isPeriodLine(fragment []byte, complete bool) bool {
+	return l.start && complete && bytes.Equal(fragment, []byte(".\r\n"))
+}
+
+// isEnd reports whether the piece is the end of the data.
+func (l dataLines) isEnd(fragment []byte, complete bool) bool {
+	return l.crlf && l.isPeriodLine(fragment, complete)
+}
+
+// next moves on past a piece, as it was read (before a period was removed from it).
+func (l *dataLines) next(fragment []byte, complete bool) {
+	if complete {
+		n := len(fragment)
+		l.crlf = (n >= 2 && fragment[n-2] == '\r') || (n == 1 && l.lastCR)
+	}
+	l.start = complete
+	l.lastCR = len(fragment) > 0 && fragment[len(fragment)-1] == '\r'
 }
 
 // drainData reads and discards the remainder of a DATA stream up to
 // the \r\n.\r\n terminator. This prevents protocol desynchronisation
 // when rejecting an oversized message: without draining, leftover body
 // lines would be misinterpreted as SMTP commands on the next read.
-func (s *session) drainData(atLineStart bool) {
+// The end of the data is the one readChunks looks for, from where it stopped (lines), or the rest of the message
+// would be read as commands.
+func (s *session) drainData(lines dataLines) {
 	for {
 		if s.srv.Timeout > 0 {
 			_ = s.conn.SetReadDeadline(time.Now().Add(s.srv.Timeout))
@@ -1231,13 +1269,11 @@ func (s *session) drainData(atLineStart bool) {
 		if err != nil && err != bufio.ErrBufferFull {
 			return // connection error or EOF; caller will handle
 		}
-		if atLineStart && bytes.Equal(line, []byte(".\r\n")) {
+		complete := err == nil
+		if lines.isEnd(line, complete) {
 			return
 		}
-		// A fragment ending with \n completes the logical line;
-		// the next fragment will be the start of a new line.
-		// ErrBufferFull means we're still mid-line.
-		atLineStart = err == nil
+		lines.next(line, complete)
 	}
 }
 
