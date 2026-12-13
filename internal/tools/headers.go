@@ -428,11 +428,57 @@ func SetMessageHeader(msg []byte, header, value string) ([]byte, error) {
 		}
 
 		// only the first is replaced
-		return replaceHeaders(msg, found[:1], []byte(header+": "+value+"\r\n")), nil
+		return replaceHeaders(msg, found[:1], []byte(foldHeader(header, value))), nil
 	}
 
 	// no header, so add one to beginning
-	return append([]byte(header+": "+value+"\r\n"), msg...), nil
+	return append([]byte(foldHeader(header, value)), msg...), nil
+}
+
+// maxFoldedLineLength is the length a header line is folded to where it can be (RFC 5322 2.1.1 says it SHOULD be 78
+// at most, and MUST be 998).
+const maxFoldedLineLength = 78
+
+// foldHeader returns the header line, with its line break, folded (RFC 5322 2.2.3) before whitespace where it is
+// longer than maxFoldedLineLength. A value as it was decoded (such as a folded Subject, or a long list of addresses)
+// was written on one line, which could be thousands of bytes. A fold is a line break put before whitespace which
+// is there, so the value is the same once unfolded, and encoded-words (RFC 2047) are folded between words. A word
+// which is longer is not split, as it can not be.
+func foldHeader(name, value string) string {
+	var b strings.Builder
+	b.Grow(len(name) + len(value) + 2 + 3*(len(value)/maxFoldedLineLength) + 2)
+	b.WriteString(name + ": ")
+	lineLen := len(name) + 2
+
+	isWSP := func(c byte) bool { return c == ' ' || c == '\t' }
+
+	for i := 0; i < len(value); {
+		// the next piece: the whitespace before a word, and the word
+		j := i
+		for j < len(value) && isWSP(value[j]) {
+			j++
+		}
+		ws := j - i
+		for j < len(value) && !isWSP(value[j]) {
+			j++
+		}
+		piece := value[i:j]
+
+		// folded before its whitespace (every piece but the first starts with some), unless the piece is whitespace
+		// only (a line must not be)
+		if i > 0 && ws < len(piece) && lineLen+len(piece) > maxFoldedLineLength {
+			b.WriteString("\r\n")
+			lineLen = 0
+		}
+
+		b.WriteString(piece)
+		lineLen += len(piece)
+		i = j
+	}
+
+	b.WriteString("\r\n")
+
+	return b.String()
 }
 
 // OverrideFromHeader scans a message for the From header and replaces it with a different email address.
