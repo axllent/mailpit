@@ -162,6 +162,10 @@ func (insufficientStorageError) Error() string {
 // It is a variable only so that tests can lower it.
 var maxConnections = connlimit.Max
 
+// maxConnectionsPerAddress is the maximum number of concurrent SMTP sessions from one address (an IPv4 address, or an
+// IPv6 /64), so one client cannot take all of them. It is a variable only so that tests can lower it.
+var maxConnectionsPerAddress = connlimit.MaxPerAddress
+
 // LogFunc is a function capable of logging the client-server communication.
 type LogFunc func(remoteIP, verb, line string)
 
@@ -362,6 +366,7 @@ func (srv *Server) Serve(ln net.Listener) error {
 	}
 
 	limiter := connlimit.New("smtpd", maxConnections)
+	perAddress := connlimit.NewPerAddress("smtpd", maxConnectionsPerAddress)
 
 	var backoff connlimit.Backoff
 
@@ -389,7 +394,14 @@ func (srv *Server) Serve(ln net.Listener) error {
 		}
 		backoff.Reset()
 
+		releaseAddress, ok := perAddress.TryAcquire(conn.RemoteAddr())
+		if !ok {
+			connlimit.Refuse(conn, "421 4.7.0 Too many connections from your address, please try again later\r\n")
+			continue
+		}
+
 		if !limiter.TryAcquire() {
+			releaseAddress()
 			connlimit.Refuse(conn, "421 4.3.2 Too many connections, please try again later\r\n")
 			continue
 		}
@@ -398,6 +410,7 @@ func (srv *Server) Serve(ln net.Listener) error {
 		srv.openSessions.Add(1)
 		go func() {
 			defer limiter.Release()
+			defer releaseAddress()
 			session.serve()
 		}()
 	}
