@@ -2,6 +2,37 @@
 
 Notable changes to Mailpit will be documented in this file.
 
+## [v1.35.1]
+
+### Security
+- Limit the size of rewritten proxied stylesheets (GHSA-9m8h-fcwh-x67p)
+
+### Fix
+- Limit the styles which merging CSS adds to the elements in HTML checks
+- Limit how deeply message parts are nested and what linking inline images adds
+- Refuse searches with terms which cannot be understood
+- Limit how many plus-address tags of a message are looked at
+- Quote the envelope sender of relayed and forwarded messages
+- Do not keep a second copy of each message while it waits to be stored
+- Only end message data with <CR><LF>.<CR><LF>
+- Make the temporary database readable only by its user
+- Limit SMTP connections from one address to 100
+- Limit POP3 connections from one address to 100
+- Forget a login made before STARTTLS
+- Only offer PLAIN and LOGIN SMTP authentication inside TLS
+- Do not log SMTP login credentials in verbose mode
+- Do not hold up proxy requests while parsing message HTML for assets
+- Only check http and https links in the HTML link check
+- Close the SMTP listener when the server is closed or shut down
+- Quote the override-from address when the From header is rewritten
+- Normalise a long run of bare CRs in a message body in linear time
+- Remove meta refresh tags from HTML which starts with a UTF-16 BOM
+- Do not write dumped messages through a symlink
+- Fold long headers which are set when a message is changed
+- Normalise the line breaks of ingested messages before sending
+- Do not remove what is not a socket at the unix socket path
+
+
 ## [v1.35.0]
 
 ### Feature
