@@ -196,7 +196,8 @@ type Server struct {
 	inShutdown   atomic.Int32 // server was closed or shutdown
 	openSessions atomic.Int32 // count of open sessions
 	mu           sync.Mutex
-	shutdownChan chan struct{} // let the sessions know we are shutting down
+	shutdownChan chan struct{}              // let the sessions know we are shutting down
+	listeners    map[*net.Listener]struct{} // being served, closed by Close and Shutdown (guarded by mu)
 
 	XClientAllowed []string // List of XCLIENT allowed IP addresses
 
@@ -358,6 +359,12 @@ func (srv *Server) Serve(ln net.Listener) error {
 
 	defer func() { _ = ln.Close() }()
 
+	// Close and Shutdown close the listener, as Accept would otherwise wait for one more connection
+	if !srv.trackListener(&ln, true) {
+		return ErrServerClosed
+	}
+	defer srv.trackListener(&ln, false)
+
 	// Set before any session starts, as sessions share the server and run concurrently.
 	if srv.MaxRecipients == 0 {
 		srv.MaxRecipients = 100
@@ -383,6 +390,10 @@ func (srv *Server) Serve(ln net.Listener) error {
 
 		conn, err := ln.Accept()
 		if err != nil {
+			// the listener was closed by Close or Shutdown
+			if srv.inShutdown.Load() != 0 {
+				return ErrServerClosed
+			}
 			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 				continue
 			}
@@ -530,7 +541,29 @@ func (srv *Server) getShutdownChan() <-chan struct{} {
 	return srv.shutdownChan
 }
 
-func (srv *Server) closeShutdownChan() {
+// trackListener adds a listener which is being served, or removes one which no longer is. A listener can not be added
+// once the server is closed or shut down (it returns false), as it would not be closed.
+func (srv *Server) trackListener(ln *net.Listener, add bool) bool {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if !add {
+		delete(srv.listeners, ln)
+		return true
+	}
+	if srv.inShutdown.Load() != 0 {
+		return false
+	}
+	if srv.listeners == nil {
+		srv.listeners = make(map[*net.Listener]struct{})
+	}
+	srv.listeners[ln] = struct{}{}
+
+	return true
+}
+
+// closeShutdownChan lets the sessions know that the server is shutting down, and closes the listeners, so no more
+// connections are accepted. It returns the first error closing one.
+func (srv *Server) closeShutdownChan() error {
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	if srv.shutdownChan == nil {
@@ -542,19 +575,28 @@ func (srv *Server) closeShutdownChan() {
 	default:
 		close(srv.shutdownChan)
 	}
+
+	var err error
+	for ln := range srv.listeners {
+		if cerr := (*ln).Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+		delete(srv.listeners, ln)
+	}
+
+	return err
 }
 
-// Close - closes the connection without waiting
+// Close - stops accepting connections, without waiting for the current sessions to end
 func (srv *Server) Close() error {
 	srv.inShutdown.Store(1)
-	srv.closeShutdownChan()
-	return nil
+	return srv.closeShutdownChan()
 }
 
-// Shutdown - waits for current sessions to complete before closing
+// Shutdown - stops accepting connections, and waits for current sessions to complete
 func (srv *Server) Shutdown(ctx context.Context) error {
 	srv.inShutdown.Store(1)
-	srv.closeShutdownChan()
+	lnErr := srv.closeShutdownChan()
 
 	// wait for up to 30 seconds to allow the current sessions to
 	// end
@@ -576,7 +618,7 @@ func (srv *Server) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	return nil
+	return lnErr
 }
 
 // Function called to handle connection requests.
