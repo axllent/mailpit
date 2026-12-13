@@ -90,14 +90,16 @@ func Run() {
 	serve(listener, connlimit.Max)
 }
 
-// serve accepts connections on the listener, allowing at most maxConns concurrent clients.
+// serve accepts connections on the listener, allowing at most maxConns concurrent clients, and at most
+// connlimit.MaxPerAddress from one address (an IPv4 address, or an IPv6 /64), so one client cannot take all of them.
 func serve(listener net.Listener, maxConns int) {
-	serveWith(listener, maxConns, handleClient)
+	serveWith(listener, maxConns, connlimit.MaxPerAddress, handleClient)
 }
 
 // serveWith is serve with the function that handles each connection, so that tests can replace it.
-func serveWith(listener net.Listener, maxConns int, handle func(net.Conn)) {
+func serveWith(listener net.Listener, maxConns, maxPerAddress int, handle func(net.Conn)) {
 	limiter := connlimit.New("pop3", maxConns)
+	perAddress := connlimit.NewPerAddress("pop3", maxPerAddress)
 
 	var backoff connlimit.Backoff
 
@@ -114,7 +116,14 @@ func serveWith(listener net.Listener, maxConns int, handle func(net.Conn)) {
 		}
 		backoff.Reset()
 
+		releaseAddress, ok := perAddress.TryAcquire(conn.RemoteAddr())
+		if !ok {
+			connlimit.Refuse(conn, "-ERR Too many connections from your address, please try again later\r\n")
+			continue
+		}
+
 		if !limiter.TryAcquire() {
+			releaseAddress()
 			connlimit.Refuse(conn, "-ERR Too many connections, please try again later\r\n")
 			continue
 		}
@@ -122,6 +131,7 @@ func serveWith(listener net.Listener, maxConns int, handle func(net.Conn)) {
 		// run as goroutine
 		go func() {
 			defer limiter.Release()
+			defer releaseAddress()
 
 			// a panic while serving one client must not take the whole process down
 			defer func() {

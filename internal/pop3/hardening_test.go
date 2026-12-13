@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/axllent/mailpit/internal/connlimit"
 	"github.com/axllent/mailpit/internal/snakeoil"
 	"github.com/axllent/mailpit/internal/storage"
 )
@@ -564,7 +565,7 @@ func TestPanicWhileServingIsRecovered(t *testing.T) {
 	defer ln.Close()
 
 	var served int
-	go serveWith(ln, 1, func(conn net.Conn) {
+	go serveWith(ln, 1, connlimit.MaxPerAddress, func(conn net.Conn) {
 		defer conn.Close()
 		served++
 		if served == 1 {
