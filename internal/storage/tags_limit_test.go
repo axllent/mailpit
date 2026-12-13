@@ -2,12 +2,15 @@ package storage
 
 import (
 	"fmt"
+	"net/mail"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/axllent/mailpit/internal/tools"
 )
 
 func xTagsMessage(to string, tags []string) []byte {
@@ -149,23 +152,23 @@ func TestSetMessageTagsLimit(t *testing.T) {
 
 // An X-Tags header is split only as far as the entries which are looked at. It used to be split in full before the
 // rest were dropped, which for a header of millions of commas made a slice of millions of entries (the size of which
-// shows in its capacity). Headers with up to maxRawXTags entries (the controls) give all of them, as before.
+// shows in its capacity). Headers with up to maxRawTags entries (the controls) give all of them, as before.
 func TestXTagsFromHeader(t *testing.T) {
 	huge := strings.Repeat(",", 2_000_000)
 	got := xTagsFromHeader("a," + huge)
-	if len(got) != maxRawXTags || cap(got) > maxRawXTags+1 {
+	if len(got) != maxRawTags || cap(got) > maxRawTags+1 {
 		t.Fatalf("a header of 2,000,000 entries: %d entries with room for %d, want %d with room for no more than %d",
-			len(got), cap(got), maxRawXTags, maxRawXTags+1)
+			len(got), cap(got), maxRawTags, maxRawTags+1)
 	}
 	if got[0] != "a" {
 		t.Fatalf("the first entry is %q", got[0])
 	}
 
-	for _, n := range []int{1, 3, maxRawXTags - 1, maxRawXTags, maxRawXTags + 1} {
+	for _, n := range []int{1, 3, maxRawTags - 1, maxRawTags, maxRawTags + 1} {
 		want := numberedTags("tag", n)
 		got := xTagsFromHeader(" " + strings.Join(want, ",") + " ")
-		if n > maxRawXTags {
-			want = want[:maxRawXTags]
+		if n > maxRawTags {
+			want = want[:maxRawTags]
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("%d entries: got %d entries, want %d (first %q, last %q)", n, len(got), len(want), got[0], got[len(got)-1])
@@ -191,4 +194,80 @@ func TestHugeXTagsHeaderIsCheap(t *testing.T) {
 	if got := len(getMessageTags(id)); got != MaxTagsPerMessage {
 		t.Fatalf("%d tags stored", got)
 	}
+}
+
+// Plus-address tags are split only as far as the tags which are looked at, for all the addresses together. An address
+// used to be split in full before the rest were dropped, so an address of millions of "+" made (and cleaned) a slice of
+// millions of entries. Addresses with up to maxRawTags tags (the controls) give all of them, as before.
+func TestTagsFromPlusAddresses(t *testing.T) {
+	plus := func(tags []string) *mail.Address {
+		return &mail.Address{Address: "dev+" + strings.Join(tags, "+") + "@example.com"}
+	}
+
+	t.Run("exploit: an address of 2,000,000 tags", func(t *testing.T) {
+		d := Metadata{To: []*mail.Address{{Address: "dev+a" + strings.Repeat("+", 2_000_000) + "@example.com"}}}
+
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		got := d.tagsFromPlusAddresses()
+		runtime.ReadMemStats(&after)
+
+		if len(got) != maxRawTags || got[0] != tools.SetTagCasing([]string{"a"})[0] {
+			t.Fatalf("%d tags, the first %q, want %d", len(got), got[0], maxRawTags)
+		}
+		// splitting all of it allocated 32 MB for the slice alone
+		if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 1<<20 {
+			t.Errorf("allocated %d bytes", alloc)
+		}
+	})
+
+	t.Run("exploit: many addresses", func(t *testing.T) {
+		d := Metadata{From: plus([]string{"from"})}
+		for i := range maxRawTags * 3 {
+			d.To = append(d.To, plus([]string{fmt.Sprintf("to-%05d", i)}))
+		}
+
+		got := d.tagsFromPlusAddresses()
+		want := tools.SetTagCasing(numberedTags("to", maxRawTags))
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %d tags (first %q, last %q), want %d", len(got), got[0], got[len(got)-1], len(want))
+		}
+	})
+
+	for _, n := range []int{1, 3, maxRawTags - 1, maxRawTags, maxRawTags + 1} {
+		t.Run(fmt.Sprintf("%d tags", n), func(t *testing.T) {
+			// the tags are shared between the addresses, in the order To, Cc, Bcc and From
+			all := numberedTags("tag", n)
+			parts := [][]string{all[:n/2], all[n/2 : 3*n/4], all[3*n/4 : 7*n/8], all[7*n/8:]}
+			d := Metadata{}
+			if len(parts[0]) > 0 {
+				d.To = []*mail.Address{{Address: "no-tags@example.com"}, plus(parts[0])}
+			}
+			if len(parts[1]) > 0 {
+				d.Cc = []*mail.Address{plus(parts[1])}
+			}
+			if len(parts[2]) > 0 {
+				d.Bcc = []*mail.Address{plus(parts[2])}
+			}
+			if len(parts[3]) > 0 {
+				d.From = plus(parts[3])
+			}
+
+			want := all
+			if n > maxRawTags {
+				want = want[:maxRawTags]
+			}
+			if got := d.tagsFromPlusAddresses(); !slices.Equal(got, tools.SetTagCasing(want)) {
+				t.Fatalf("got %d tags, want %d", len(got), len(want))
+			}
+		})
+	}
+
+	t.Run("no From", func(t *testing.T) {
+		d := Metadata{To: []*mail.Address{plus([]string{"a", "b"})}}
+		if got := d.tagsFromPlusAddresses(); len(got) != 2 {
+			t.Fatalf("got %v", got)
+		}
+	})
 }
