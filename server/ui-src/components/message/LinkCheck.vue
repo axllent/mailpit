@@ -116,6 +116,11 @@ export default {
 	},
 
 	methods: {
+		// only an http or https link is clickable, whatever the server returns
+		isHTTPLink(u) {
+			return /^https?:\/\//i.test(u);
+		},
+
 		doCheck() {
 			this.check = false;
 			this.loading = true;
@@ -226,7 +231,8 @@ export default {
 				</div>
 				<ul class="list-group list-group-flush">
 					<li v-for="(u, i) in s.URLS" :key="'status' + i" class="list-group-item">
-						<a :href="u" target="_blank" class="no-icon">{{ u }}</a>
+						<a v-if="isHTTPLink(u)" :href="u" target="_blank" class="no-icon">{{ u }}</a>
+						<template v-else>{{ u }}</template>
 					</li>
 				</ul>
 			</div>
