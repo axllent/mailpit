@@ -983,7 +983,12 @@ loop:
 			s.bw = bufio.NewWriter(s.conn)
 			s.tls = true
 
-			// RFC 3207 specifies that the server must discard any prior knowledge obtained from the client.
+			// RFC 3207 specifies that the server must discard any prior knowledge obtained from the client. That includes
+			// a login before STARTTLS (section 4.2), which a client cannot know was not made by someone between it and
+			// the server: it was kept, so the client could not log in, its messages had the other username, and with
+			// authentication required, a client which did not log in again was let send.
+			s.authenticated = false
+			s.username = nil
 			s.remoteName = ""
 			from = ""
 			gotFROM = false
