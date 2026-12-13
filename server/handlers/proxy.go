@@ -55,6 +55,11 @@ var (
 	// variable for the tests.
 	maxCSSAssets = 1000
 
+	// maxAssetScanBytes is how much of the HTML of a message is looked at for the assets which may be proxied (as
+	// much as the link check looks at). Parsing it takes about 30 times its size in memory: 40 MiB took 4.9 seconds
+	// and 1.2 GiB. An asset after it is not proxied. It is a variable for the tests.
+	maxAssetScanBytes = 5 << 20
+
 	// cssSlots limits the stylesheets which are rewritten at once. It is a variable for the tests.
 	cssSlots = make(chan struct{}, maxConcurrentCSSRewrites)
 
@@ -134,7 +139,7 @@ func ProxyHandler(w http.ResponseWriter, r *http.Request) {
 	id := parts[0]
 	uri := parts[1]
 
-	found, err := hasAsset(id, uri)
+	found, err := hasAsset(r.Context(), id, uri)
 	if err != nil {
 		httpError(w, "Error: invalid request")
 		return
@@ -419,26 +424,44 @@ func recordAsset(id, url string) bool {
 // building and caching the initial asset set from the stored message HTML on
 // first call. The check is case-insensitive to preserve the semantics of the
 // previous tools.InArray-based implementation.
-func hasAsset(id, url string) (bool, error) {
+//
+// The HTML is parsed without holding assetsMutex, as every proxy request needs it (the parse held up all of them),
+// and while holding an HTML slot, as parsing takes memory, which ends with the request (ctx).
+func hasAsset(ctx context.Context, id, url string) (bool, error) {
+	key := strings.ToLower(url)
+
+	assetsMutex.Lock()
+	result, ok := assets[id]
+	assetsMutex.Unlock()
+	if ok {
+		_, found := result.index[key]
+		return found, nil
+	}
+
+	release, err := tools.AcquireHTMLSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	built, err := buildAssets(id)
+	release()
+	if err != nil {
+		return false, err
+	}
+
+	// another request may have built them in the meantime, and stylesheets may have added to them since
 	assetsMutex.Lock()
 	defer assetsMutex.Unlock()
-
-	result, ok := assets[id]
-	if !ok {
-		built, err := buildAssets(id)
-		if err != nil {
-			return false, err
-		}
+	if result, ok = assets[id]; !ok {
 		assets[id] = built
 		result = built
 	}
 
-	_, found := result.index[strings.ToLower(url)]
+	_, found := result.index[key]
 	return found, nil
 }
 
-// buildAssets parses the stored message HTML and returns the initial set of
-// linked asset URLs. Callers must hold assetsMutex.
+// buildAssets parses the stored message HTML (the first maxAssetScanBytes of it) and returns the initial set of
+// linked asset URLs. It is not to be called holding assetsMutex.
 func buildAssets(id string) (MessageAssets, error) {
 	msg, err := storage.GetMessage(id)
 	if err != nil {
@@ -460,7 +483,13 @@ func buildAssets(id string) (MessageAssets, error) {
 		links = append(links, link)
 	}
 
-	reader := strings.NewReader(msg.HTML)
+	html := msg.HTML
+	if len(html) > maxAssetScanBytes {
+		logger.Log().Warnf("[proxy] only looking at the first %d bytes of the HTML of message %s for assets", maxAssetScanBytes, id)
+		html = html[:maxAssetScanBytes]
+	}
+
+	reader := strings.NewReader(html)
 
 	// load the HTML document
 	doc, err := goquery.NewDocumentFromReader(reader)
@@ -490,7 +519,7 @@ func buildAssets(id string) (MessageAssets, error) {
 	})
 
 	// url(<>) links in style blocks
-	matches := urlRe.FindAllStringSubmatch(msg.HTML, -1)
+	matches := urlRe.FindAllStringSubmatch(html, -1)
 	for _, match := range matches {
 		if len(match) >= 3 {
 			add(match[2])
