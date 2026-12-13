@@ -179,7 +179,7 @@ func TestRewriteCSSProxyQueryEncoding(t *testing.T) {
 	const asset = "https://example.test/~asset.png"
 	seedAssets(id)
 
-	css := string(rewriteCSS(id, "https://example.test/style.css", []byte("url("+asset+")")))
+	css := mustRewriteCSS(t, id, "https://example.test/style.css", "url("+asset+")")
 	proxyURL, err := url.Parse(strings.TrimSuffix(strings.TrimPrefix(css, "url("), ")"))
 	if err != nil {
 		t.Fatal(err)

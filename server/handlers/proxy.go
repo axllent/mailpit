@@ -35,6 +35,16 @@ const (
 	// seconds and 1.1 GiB. Real stylesheets are far smaller (a full copy of Bootstrap is 200 KB).
 	maxProxyCSSSize = 2 * 1024 * 1024
 
+	// maxProxyCSSOutputSize is the maximum size of a rewritten stylesheet. Every url() is replaced with an address
+	// which holds the whole (base64 encoded) address of the asset, so a stylesheet of many short url(x) fetched from a
+	// long address grows by a factor of a thousand or more, however small the stylesheet is. Real stylesheets stay
+	// far below this.
+	maxProxyCSSOutputSize = 8 * 1024 * 1024
+
+	// maxProxyURLLength is the maximum length of an asset address (links, redirects and the addresses a stylesheet
+	// resolves to). It bounds the replacement of each url() in a stylesheet.
+	maxProxyURLLength = 8192
+
 	// maxConcurrentCSSRewrites is how many stylesheets are rewritten at once, as each needs many times its size
 	// in memory.
 	maxConcurrentCSSRewrites = 4
@@ -47,6 +57,9 @@ var (
 
 	// cssSlots limits the stylesheets which are rewritten at once. It is a variable for the tests.
 	cssSlots = make(chan struct{}, maxConcurrentCSSRewrites)
+
+	// errCSSTooLarge is returned when a rewritten stylesheet would be larger than maxProxyCSSOutputSize
+	errCSSTooLarge = errors.New("rewritten stylesheet is too large")
 
 	// cssURLRe matches a url() of a stylesheet
 	cssURLRe = regexp.MustCompile(`(?mi)(url\((\'|\")?([^\)\'\"]+)(\'|\")?\))`)
@@ -113,7 +126,7 @@ func ProxyHandler(w http.ResponseWriter, r *http.Request) {
 
 	parts := strings.SplitN(string(decoded), ":", 2)
 	if len(parts) != 2 {
-		logger.Log().Warnf("[proxy] Invalid data parameter: %s", string(decoded))
+		logger.Log().Warnf("[proxy] Invalid data parameter: %.200s", string(decoded))
 		httpError(w, "Error: invalid request")
 		return
 	}
@@ -128,13 +141,13 @@ func ProxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !found {
-		logger.Log().Warnf("[proxy] URL %s not found in message %s", uri, id)
+		logger.Log().Warnf("[proxy] URL %.200s not found in message %.200s", uri, id)
 		httpError(w, "Error: invalid request")
 		return
 	}
 
-	if !linkRe.MatchString(uri) || !tools.IsValidLinkURL(uri) {
-		logger.Log().Warnf("[proxy] invalid URL %s", uri)
+	if len(uri) > maxProxyURLLength || !linkRe.MatchString(uri) || !tools.IsValidLinkURL(uri) {
+		logger.Log().Warnf("[proxy] invalid URL %.200s", uri)
 		httpError(w, "Error: invalid URL")
 		return
 	}
@@ -164,8 +177,12 @@ func ProxyHandler(w http.ResponseWriter, r *http.Request) {
 			if len(via) >= 3 {
 				return errors.New("too many redirects")
 			}
-			if !tools.IsValidLinkURL(req.URL.String()) {
-				return fmt.Errorf("blocked redirect to invalid URL: %s", req.URL)
+			target := req.URL.String()
+			if len(target) > maxProxyURLLength {
+				return errors.New("blocked redirect to an oversized URL")
+			}
+			if !tools.IsValidLinkURL(target) {
+				return fmt.Errorf("blocked redirect to invalid URL: %.200s", target)
 			}
 			return nil
 		},
@@ -224,6 +241,25 @@ func ProxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// replace CSS url() values with proxy address, eg: fonts & images. This is before any header is relayed, as
+	// a stylesheet which can not be rewritten is an error.
+	if isCSS {
+		release, err := acquireCSSSlot(r.Context())
+		if err != nil {
+			// the client has gone, so there is nobody to send anything to
+			return
+		}
+
+		rewritten, err := rewriteCSS(id, resp.Request.URL.String(), body)
+		release()
+		if err != nil {
+			logger.Log().Warnf("[proxy] %s for %.200s, blocking", err.Error(), uri)
+			httpError(w, "Error: response too large")
+			return
+		}
+		body = rewritten
+	}
+
 	// relay common headers
 	w.Header().Set("content-type", ct)
 	if resp.Header.Get("last-modified") != "" {
@@ -234,19 +270,6 @@ func ProxyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if resp.Header.Get("cache-control") != "" {
 		w.Header().Set("cache-control", resp.Header.Get("cache-control"))
-	}
-
-	// replace CSS url() values with proxy address, eg: fonts & images
-	if isCSS {
-		release, err := acquireCSSSlot(r.Context())
-		if err != nil {
-			// the client has gone, so there is nobody to send anything to
-			return
-		}
-
-		body = rewriteCSS(id, resp.Request.URL.String(), body)
-
-		release()
 	}
 
 	logger.Log().Debugf("[proxy] %s (%d)", uri, resp.StatusCode)
@@ -273,31 +296,91 @@ func acquireCSSSlot(ctx context.Context) (func(), error) {
 // rewriteCSS replaces the url() values of a stylesheet, which was fetched from uri for the message id, with the proxy
 // address of each. One which can not be (it is not valid, or the message has had as many added as it may) is left
 // without the url(), which makes that declaration invalid, so the browser ignores it and does not fetch it.
-func rewriteCSS(id, uri string, body []byte) []byte {
-	return cssURLRe.ReplaceAllFunc(body, func(s []byte) []byte {
-		parts := cssURLRe.FindStringSubmatch(string(s))
+//
+// The result is never larger than maxProxyCSSOutputSize, as a replacement is many times the size of the url() it
+// replaces. If it would be, the stylesheet is refused with errCSSTooLarge rather than shortened.
+func rewriteCSS(id, uri string, body []byte) ([]byte, error) {
+	if len(uri) > maxProxyURLLength {
+		return nil, errCSSTooLarge
+	}
 
-		// don't resolve inline `data:..`
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(parts[3])), "data:") {
-			return s
+	out := make([]byte, 0, len(body))
+	appendOut := func(b ...byte) error {
+		if len(out)+len(b) > maxProxyCSSOutputSize {
+			return errCSSTooLarge
+		}
+		out = append(out, b...)
+
+		return nil
+	}
+
+	// The replacement of each different url() is made once for the stylesheet, as the same one is often repeated.
+	cache := map[string][]byte{}
+
+	for pos := 0; pos < len(body); {
+		m := cssURLRe.FindSubmatchIndex(body[pos:])
+		if m == nil {
+			if err := appendOut(body[pos:]...); err != nil {
+				return nil, err
+			}
+
+			break
 		}
 
-		address, err := absoluteURL(parts[3], uri)
-		if err != nil {
-			logger.Log().Errorf("[proxy] %s", err.Error())
-			return []byte(parts[3])
+		start, end := pos+m[0], pos+m[1]
+		if err := appendOut(body[pos:start]...); err != nil {
+			return nil, err
 		}
 
-		// store asset address against message ID
-		if !recordAsset(id, address) {
-			return []byte(parts[3])
+		match := body[start:end]
+		replacement, ok := cache[string(match)]
+		if !ok {
+			replacement = rewriteCSSURL(id, uri, body, pos, m)
+			if len(cache) < maxCSSAssets {
+				cache[string(match)] = replacement
+			}
 		}
 
-		// encode with base64 to handle any special characters and group message ID with URL
-		encoded := base64.StdEncoding.EncodeToString([]byte(id + ":" + address))
+		if err := appendOut(replacement...); err != nil {
+			return nil, err
+		}
 
-		return []byte("url(" + parts[2] + config.Webroot + "proxy?data=" + url.QueryEscape(encoded) + parts[4] + ")")
-	})
+		pos = end
+	}
+
+	return out, nil
+}
+
+// rewriteCSSURL returns what replaces a single url() of a stylesheet. m is the FindSubmatchIndex of body[pos:].
+func rewriteCSSURL(id, uri string, body []byte, pos int, m []int) []byte {
+	group := func(n int) string {
+		if m[n*2] < 0 {
+			return ""
+		}
+
+		return string(body[pos+m[n*2] : pos+m[n*2+1]])
+	}
+
+	// don't resolve inline `data:..`
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(group(3))), "data:") {
+		return body[pos+m[0] : pos+m[1]]
+	}
+
+	address, err := absoluteURL(group(3), uri)
+	if err != nil {
+		logger.Log().Errorf("[proxy] %s", err.Error())
+		return []byte(group(3))
+	}
+
+	// store asset address against message ID
+	if len(address) > maxProxyURLLength || !recordAsset(id, address) {
+		return []byte(group(3))
+	}
+
+	// encode with base64 to handle any special characters and group message ID with URL
+	encoded := base64.StdEncoding.EncodeToString([]byte(id + ":" + address))
+
+	return []byte("url(" + group(2) + config.Webroot + "proxy?data=" + url.QueryEscape(encoded) + group(4) + ")")
 }
 
 // recordAsset appends url to the cached asset set for the given message ID if
@@ -366,7 +449,7 @@ func buildAssets(id string) (MessageAssets, error) {
 	index := map[string]struct{}{}
 
 	add := func(link string) {
-		if !linkRe.MatchString(link) {
+		if len(link) > maxProxyURLLength || !linkRe.MatchString(link) {
 			return
 		}
 		key := strings.ToLower(link)
