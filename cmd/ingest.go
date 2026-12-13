@@ -78,17 +78,8 @@ The --recent flag will only consider files with a modification date within the l
 						return nil
 					}
 
-					msg, err := mail.ReadMessage(bytes.NewReader(body))
-					if err != nil {
-						logger.Log().Errorf("error parsing message body: %s", err.Error())
-						return nil
-					}
-
-					returnPath, recipients := ingestEnvelope(msg.Header, sendmail.FromAddr)
-
-					err = sendmail.Send(sendmail.SMTPAddr, returnPath, recipients, body)
-					if err != nil {
-						logger.Log().Errorf("error sending mail: %s (%s)", err.Error(), path)
+					if err := ingestMessage(body); err != nil {
+						logger.Log().Errorf("%s (%s)", err.Error(), path)
 						return nil
 					}
 
@@ -116,6 +107,28 @@ func init() {
 	ingestCmd.Flags().StringVarP(&sendmail.SMTPAddr, "smtp-addr", "S", sendmail.SMTPAddr, "SMTP server address")
 	ingestCmd.Flags().IntVarP(&ingestRecent, "recent", "r", 0, "Only ingest messages from the last X days (default all)")
 	ingestCmd.Flags().IntVar(&config.MaxMessageSize, "max-message-size", config.MaxMessageSize, "Maximum message size in MB (0 = unlimited)")
+}
+
+// ingestMessage sends a message which was read from a file, as sendmail does: its line breaks are all made <CR><LF>
+// (and there is no space between the name of a header and its colon) before its headers are read. It was sent as it
+// was, and a <CR> on its own is not changed by the SMTP client, so it could end the message for a server which takes
+// it as a line break, with what follows read as commands. The headers are read once it is changed, so that the
+// recipients are the ones which the server sees.
+func ingestMessage(body []byte) error {
+	body, _ = tools.NormaliseForSending(body)
+
+	msg, err := mail.ReadMessage(bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("error parsing message body: %w", err)
+	}
+
+	returnPath, recipients := ingestEnvelope(msg.Header, sendmail.FromAddr)
+
+	if err := sendmail.Send(sendmail.SMTPAddr, returnPath, recipients, body); err != nil {
+		return fmt.Errorf("error sending mail: %w", err)
+	}
+
+	return nil
 }
 
 // ingestEnvelope returns the envelope sender and recipients for an ingested message.
