@@ -434,9 +434,13 @@ func OverrideFromHeader(msg []byte, address string) ([]byte, error) {
 		return nil, err
 	}
 
+	// the address on its own, with the local part quoted if it has to be (such as "john smith"@example.com), as a
+	// header written with it unquoted could not be parsed
+	addrSpec := EnvelopeAddress(&mail.Address{Address: address})
+
 	if !hasHeader(m.Header, "From") {
 		// no From header, so add one
-		msg = append([]byte("From: "+address+"\r\n"), msg...)
+		msg = append([]byte("From: "+addrSpec+"\r\n"), msg...)
 		logger.Log().Debugf("[relay] Added From email: %s", address)
 
 		return msg, nil
@@ -454,7 +458,7 @@ func OverrideFromHeader(msg []byte, address string) ([]byte, error) {
 	// the value is as parsed, so folded lines are joined
 	originalFrom := m.Header.Get("From")
 
-	replacement := "From: " + address + "\r\n"
+	replacement := "From: " + addrSpec + "\r\n"
 
 	if from, err := mail.ParseAddress(originalFrom); err == nil {
 		originalFrom = from.Address

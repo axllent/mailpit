@@ -400,3 +400,51 @@ func TestOverrideFromHeader_LineBreaks(t *testing.T) {
 		}
 	}
 }
+
+// TestOverrideFromHeaderQuotesTheAddress checks that an override address whose local part must be quoted (such as
+// "john smith"@example.com, which is stored unquoted once parsed) gives a From header which can be parsed, however
+// the header is written: added (no From), replaced whole (an unparsable From), or with the name kept. The controls
+// are an ordinary address, which is written as it was.
+func TestOverrideFromHeaderQuotesTheAddress(t *testing.T) {
+	inputs := map[string][]byte{
+		"no From":         buildMessage("Subject: x"),
+		"unparsable From": buildMessage("From: not an address", "Subject: x"),
+		"From with name":  buildMessage("From: Bob <bob@example.test>", "Subject: x"),
+	}
+	want := map[string]map[string]string{
+		"john smith@example.com": {
+			"no From":         `From: "john smith"@example.com`,
+			"unparsable From": `From: "john smith"@example.com`,
+			"From with name":  `From: "Bob" <"john smith"@example.com>`,
+		},
+		// control
+		"user@example.com": {
+			"no From":         `From: user@example.com`,
+			"unparsable From": `From: user@example.com`,
+			"From with name":  `From: "Bob" <user@example.com>`,
+		},
+	}
+
+	for address, cases := range want {
+		for name, header := range cases {
+			out, err := OverrideFromHeader(inputs[name], address)
+			if err != nil {
+				t.Fatalf("%s, %s: %v", address, name, err)
+			}
+			if !bytes.Contains(out, []byte("\r\n"+header+"\r\n")) && !bytes.HasPrefix(out, []byte(header+"\r\n")) {
+				t.Errorf("%s, %s: no %q line in %q", address, name, header, out)
+			}
+
+			m, err := mail.ReadMessage(bytes.NewReader(out))
+			if err != nil {
+				t.Fatalf("%s, %s: %v", address, name, err)
+			}
+			from, err := mail.ParseAddress(m.Header.Get("From"))
+			if err != nil {
+				t.Errorf("%s, %s: From %q can not be parsed: %v", address, name, m.Header.Get("From"), err)
+			} else if from.Address != address {
+				t.Errorf("%s, %s: From address %q, want %q", address, name, from.Address, address)
+			}
+		}
+	}
+}
