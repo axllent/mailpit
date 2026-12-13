@@ -64,8 +64,14 @@ func WalkHTML(n *html.Node, fn func(*html.Node)) {
 // document is rewritten from the parsed tree with those elements replaced by comments. This does normalise
 // the HTML, but only for documents which would otherwise have bypassed the filter.
 //
+// A UTF-16 byte order mark at the start is replaced, as the HTML is checked as UTF-8 and served as UTF-8, but a
+// browser decodes a document which starts with one as UTF-16, whatever its charset, so a <meta> written in UTF-16
+// was not seen here and was followed there.
+//
 // An error is returned if the HTML cannot be processed, so the caller can fail closed.
 func StripHTMLRedirects(ctx context.Context, htmlStr string) (string, error) {
+	htmlStr = withoutUTF16BOM(htmlStr)
+
 	// An element needs its "<base" or "<meta", whatever the parser makes of the rest, so a document
 	// without either has nothing to remove and is not tokenised or parsed (which for a large one
 	// takes seconds and about 25 times its size in memory).
@@ -157,6 +163,18 @@ func AcquireHTMLSlot(ctx context.Context) (func(), error) {
 	}
 
 	return func() { <-htmlSlots }, nil
+}
+
+// withoutUTF16BOM returns the HTML with a UTF-16 byte order mark at its start (FF FE or FE FF) replaced with what a
+// browser shows for those bytes when it decodes the document as UTF-8 (two U+FFFD), so it does not decode the rest
+// as UTF-16. Neither byte is ever valid UTF-8, and a byte order mark is only looked for at the start, so this is the
+// only way a document served as UTF-8 is decoded as something else (a UTF-8 one is left, as it agrees).
+func withoutUTF16BOM(h string) string {
+	if strings.HasPrefix(h, "\xff\xfe") || strings.HasPrefix(h, "\xfe\xff") {
+		return "\uFFFD\uFFFD" + h[2:]
+	}
+
+	return h
 }
 
 // mayContainRedirectElement returns whether the HTML has "<base" or "<meta" (in any case), which

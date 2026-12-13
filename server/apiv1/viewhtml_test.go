@@ -2,11 +2,13 @@ package apiv1
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/axllent/mailpit/internal/storage"
 	"github.com/axllent/mailpit/internal/tools"
@@ -223,5 +225,44 @@ func TestViewHTMLRefusesForms(t *testing.T) {
 	GetMessageText(rr, req)
 	if rr.Header().Get("Content-Security-Policy") != "" {
 		t.Errorf("text view CSP %q", rr.Header().Get("Content-Security-Policy"))
+	}
+}
+
+// A text/html part which is UTF-8 by its charset, but starts with a UTF-16 byte order mark and is UTF-16, had a <meta>
+// refresh which was not removed (it was checked as UTF-8) and which a browser followed (it decodes it as UTF-16). The
+// control is the same document in UTF-8, whose refresh is removed.
+func TestViewHTMLUTF16ByteOrderMark(t *testing.T) {
+	initTestDB(t)
+
+	doc := `<html><head><meta http-equiv="refresh" content="0;url=https://evil.test/"></head><body>x</body></html>`
+	b := []byte{0xff, 0xfe}
+	for _, u := range utf16.Encode([]rune(doc)) {
+		b = append(b, byte(u), byte(u>>8))
+	}
+	raw := []byte("From: a@example.test\r\nTo: b@example.test\r\nSubject: bom\r\nMIME-Version: 1.0\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+		base64.StdEncoding.EncodeToString(b) + "\r\n")
+	id, err := storage.Store(&raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rr := viewHTML(context.Background(), id, "")
+	body := rr.Body.String()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d", rr.Code)
+	}
+	if strings.HasPrefix(body, "\xff\xfe") || strings.HasPrefix(body, "\xfe\xff") {
+		t.Errorf("served with a UTF-16 byte order mark: %.20q", body)
+	}
+	if !strings.HasPrefix(body, "��") {
+		t.Errorf("the byte order mark was not replaced: %.20q", body)
+	}
+
+	// control: in UTF-8 the refresh is removed
+	id = storeHTMLEmail(t, doc)
+	rr = viewHTML(context.Background(), id, "")
+	if body := rr.Body.String(); rr.Code != http.StatusOK || strings.Contains(body, "evil.test") {
+		t.Errorf("status %d: the refresh was not removed: %.300q", rr.Code, body)
 	}
 }
