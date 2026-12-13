@@ -204,6 +204,9 @@ type Server struct {
 	lookupAddr func(ctx context.Context, ip string) ([]string, error)
 	// reverseDNSTimeout is how long a reverse DNS lookup may take, defaultReverseDNSTimeout if zero (it is set by the tests).
 	reverseDNSTimeout time.Duration
+	// debug logs the sessions of this server as Debug does (it is set by the tests, which cannot change Debug while the
+	// sessions of other tests read it).
+	debug bool
 	// hosts remembers the host names which were looked up for a while.
 	hosts hostCache
 	// receiving limits how many bytes of messages are held by sessions at once, nil for no limit (it is set by Serve
@@ -435,15 +438,17 @@ type session struct {
 	authenticated bool
 	username      *string     // username, nil if not authenticated
 	held          *dataBuffer // the message which is being received or handled, so its part of the limit is given back
+	debug         bool        // verbose logging (Debug, or the server's debug), as it was when the session began
 }
 
 // Create new session from connection.
 func (srv *Server) newSession(conn net.Conn) (s *session) {
 	s = &session{
-		srv:  srv,
-		conn: conn,
-		br:   bufio.NewReaderSize(conn, 2048),
-		bw:   bufio.NewWriter(conn),
+		srv:   srv,
+		conn:  conn,
+		br:    bufio.NewReaderSize(conn, 2048),
+		bw:    bufio.NewWriter(conn),
+		debug: Debug || srv.debug,
 	}
 
 	// Get remote end info for the Received header.
@@ -889,7 +894,7 @@ loop:
 			} else {
 				msg = nil
 				s.releaseData()
-				if rejectedRecipients && Debug {
+				if rejectedRecipients && s.debug {
 					if s.srv.LogWrite != nil {
 						s.srv.LogWrite(s.remoteIP, "DEBUG", "Message from sender silently dropped (rejected recipients)")
 					} else {
@@ -1096,7 +1101,7 @@ func (s *session) writef(format string, args ...any) {
 	_, _ = fmt.Fprintf(s.bw, "%s\r\n", line)
 	_ = s.bw.Flush()
 
-	if Debug {
+	if s.debug {
 		verb := "WROTE"
 		if s.srv.LogWrite != nil {
 			s.srv.LogWrite(s.remoteIP, verb, line)
@@ -1110,6 +1115,36 @@ func (s *session) writef(format string, args ...any) {
 // Lines longer than the reader buffer size are drained and rejected with errLineTooLong
 // so that oversized input never allocates an attacker-controlled amount of memory.
 func (s *session) readLine() (string, error) {
+	return s.readLineLogged(false)
+}
+
+// readAuthLine reads a line of a login (the reply to a 334 challenge), which is not logged, as it has the credentials.
+func (s *session) readAuthLine() (string, error) {
+	return s.readLineLogged(true)
+}
+
+// hiddenCredentials is logged in the place of credentials.
+const hiddenCredentials = "[credentials hidden]"
+
+// loggedLine returns what is logged for a line which was read: the credentials of a login are not logged. The line is
+// hidden if it is the reply to a challenge (hide), and what follows the mechanism of an AUTH command (the initial
+// response, which is the username and password of AUTH PLAIN) is hidden. They were logged as they were, and base64
+// is not a secret.
+func (s *session) loggedLine(line string, hide bool) string {
+	if hide {
+		return hiddenCredentials
+	}
+	if verb, args := s.parseLine(line); verb == "AUTH" {
+		if mechanism, initial, ok := strings.Cut(args, " "); ok && strings.TrimSpace(initial) != "" {
+			return strings.Fields(line)[0] + " " + mechanism + " " + hiddenCredentials
+		}
+	}
+
+	return line
+}
+
+// readLineLogged reads a line, and logs it in debug mode (as loggedLine has it).
+func (s *session) readLineLogged(hide bool) (string, error) {
 	if s.srv.Timeout > 0 {
 		_ = s.conn.SetReadDeadline(time.Now().Add(s.srv.Timeout))
 	}
@@ -1132,12 +1167,13 @@ func (s *session) readLine() (string, error) {
 
 	line := strings.TrimSpace(string(lineBytes))
 
-	if Debug {
+	if s.debug {
+		logged := s.loggedLine(line, hide)
 		verb := "READ"
 		if s.srv.LogRead != nil {
-			s.srv.LogRead(s.remoteIP, verb, line)
+			s.srv.LogRead(s.remoteIP, verb, logged)
 		} else {
-			log.Println(s.remoteIP, verb, line)
+			log.Println(s.remoteIP, verb, logged)
 		}
 	}
 
@@ -1384,7 +1420,7 @@ func (s *session) handleAuthLogin(arg string) (bool, error) {
 
 	if arg == "" {
 		s.writef("334 %s", base64.StdEncoding.EncodeToString([]byte("Username:")))
-		arg, err = s.readLine()
+		arg, err = s.readAuthLine()
 		if err != nil {
 			return false, err
 		}
@@ -1396,7 +1432,7 @@ func (s *session) handleAuthLogin(arg string) (bool, error) {
 	}
 
 	s.writef("334 %s", base64.StdEncoding.EncodeToString([]byte("Password:")))
-	line, err := s.readLine()
+	line, err := s.readAuthLine()
 	if err != nil {
 		return false, err
 	}
@@ -1424,7 +1460,7 @@ func (s *session) handleAuthPlain(arg string) (bool, error) {
 	// If fast mode (AUTH PLAIN [arg]) is not used, prompt for credentials.
 	if arg == "" {
 		s.writef("334 ")
-		arg, err = s.readLine()
+		arg, err = s.readAuthLine()
 		if err != nil {
 			return false, err
 		}
@@ -1457,7 +1493,7 @@ func (s *session) handleAuthCramMD5() (bool, error) {
 
 	s.writef("334 %s", base64.StdEncoding.EncodeToString([]byte(shared)))
 
-	data, err := s.readLine()
+	data, err := s.readAuthLine()
 	if err != nil {
 		return false, err
 	}
