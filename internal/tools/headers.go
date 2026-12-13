@@ -238,6 +238,21 @@ func normaliseLineBreaks(msg []byte, mode lineBreakMode) (out []byte, changed bo
 				i = j
 
 				continue
+			default:
+				// in the body each <CR> on its own is a line break, and the run is done at once, as one at a time
+				// scanned the rest of the run for each (100 KB of them took seconds)
+				if buf == nil {
+					buf = make([]byte, 0, len(msg)+16)
+				}
+				buf = append(buf, msg[last:i]...)
+				for k := i; k < j; k++ {
+					buf = append(buf, '\r', '\n')
+				}
+				last = j
+				i = j
+				lineLen = 0
+
+				continue
 			}
 		}
 
