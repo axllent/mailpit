@@ -240,85 +240,73 @@ func TestCollectStyleCSSIsLinear(t *testing.T) {
 	}
 }
 
-func TestMergeWithinBudget(t *testing.T) {
-	tests := []struct {
-		name     string
-		elements int
-		css      int
-		want     bool
-	}{
-		{"control: typical newsletter", 3000, 50 * 1024, true},
-		{"control: large newsletter", 10000, 90 * 1024, true},
-		{"control: no css", 1000000, 0, true},
-		{"exploit: many elements and a lot of css", 100000, 100000, false},
-		{"exploit: just over the limit", 1000, int(maxMergeWork/1000) + 1, false},
-		{"control: exactly at the limit", 1000, int(maxMergeWork / 1000), true},
-	}
-
-	for _, tt := range tests {
-		if got := mergeWithinBudget(tt.elements, tt.css); got != tt.want {
-			t.Errorf("%s: mergeWithinBudget(%d, %d) = %v, want %v", tt.name, tt.elements, tt.css, got, tt.want)
-		}
-	}
-}
-
-// When merging is skipped for being too large, the checks that do not need it must still run.
-func TestRunCSSTestsStillWorksWhenMergeSkipped(t *testing.T) {
+// Rules are matched however many elements and how much CSS a document has, for as long as maxMatchTime allows, up to
+// the largest document which is checked. They used to be skipped when the number of elements and the bytes of CSS
+// multiplied were over a limit, which also left out documents whose CSS is large but quick to match, such as fonts
+// embedded in it.
+func TestRunCSSTestsLargeDocuments(t *testing.T) {
 	blockRemoteCSS(t)
 	if err := loadJSONData(); err != nil {
 		t.Fatal(err)
 	}
 
-	build := func(elements, rules int) string {
+	// build returns a document of the given number of elements, each with an inline style and the class of one of the rules,
+	// and of the given number of rules, the last of them matching every element, after the given CSS
+	build := func(elements, rules int, css string) string {
 		var sb strings.Builder
 		sb.WriteString("<html><head><style>")
-		for i := 0; i < rules; i++ {
-			fmt.Fprintf(&sb, ".c%d{color:red;margin:0}", i)
+		sb.WriteString(css)
+		for i := 0; i < rules-1; i++ {
+			fmt.Fprintf(&sb, ".c%d{opacity:0}", i)
 		}
-		sb.WriteString("@media (min-width:1px){p{color:red}}</style></head><body>")
+		sb.WriteString("p{margin:0}@media (min-width:1px){p{color:red}}</style></head><body>")
 		for i := 0; i < elements; i++ {
-			sb.WriteString(`<p style="display:flex">x</p>`)
+			fmt.Fprintf(&sb, `<p class="c%d" style="display:flex">x</p>`, i%(rules-1))
 		}
 		sb.WriteString("</body></html>")
 
 		return sb.String()
 	}
 
-	// control: well within the budget so the merge runs
-	// exploit: elements * css bytes is over the budget so the merge is skipped
+	font := "@font-face{font-family:f;src:url(data:font/woff2;base64," + strings.Repeat("A", 1<<20) + ")}"
+
 	for _, tt := range []struct {
-		name            string
-		elements, rules int
-		wantMerged      bool
+		name        string
+		html        string
+		elements    int
+		rules       int
+		wantMatched bool // whether every rule is matched within maxMatchTime
 	}{
-		{"control: within budget", 50, 100, true},
-		{"exploit: over budget", 1500, 30000, false},
+		{"control: a small document", build(50, 100, ""), 50, 100, true},
+		{"control: an embedded font", build(2000, 100, font), 2000, 100, true},
+		// a third of the largest document in rules and the rest in elements, the most matching it allows
+		{"exploit: the largest document", build(50_000, 150_000, ""), 50_000, 150_000, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h := build(tt.elements, tt.rules)
-
-			doc, err := goquery.NewDocumentFromReader(strings.NewReader(h))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := mergeWithinBudget(len(doc.Find("*").Nodes), len(collectStyleCSS(doc))); got != tt.wantMerged {
-				t.Fatalf("test input has mergeWithinBudget = %v, want %v", got, tt.wantMerged)
+			if len(tt.html) > MaxHTMLBytes {
+				t.Fatalf("the document is %d bytes, over MaxHTMLBytes", len(tt.html))
 			}
 
-			results, _, err := runCSSTests(context.Background(), parseHTML(t, h))
-			if err != nil {
-				t.Fatal(err)
+			start := time.Now()
+			found := found(t, tt.html)
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("took %v, want under 5s", took)
 			}
 
-			found := map[string]int{}
-			for _, r := range results {
-				found[r.Slug] = r.Score.Found
-			}
+			// what does not need the rules is always found
 			if found["css-display-flex"] != tt.elements {
 				t.Errorf("css-display-flex found %d times, want %d", found["css-display-flex"], tt.elements)
 			}
 			if found["css-at-media"] == 0 {
 				t.Error("@media in the style block was not detected")
+			}
+			if tt.wantMatched {
+				if found["css-margin"] != tt.elements {
+					t.Errorf("css-margin found %d times, want %d", found["css-margin"], tt.elements)
+				}
+				if found["css-opacity"] != tt.elements {
+					t.Errorf("css-opacity found %d times, want %d", found["css-opacity"], tt.elements)
+				}
 			}
 		})
 	}
