@@ -53,7 +53,8 @@ func runCSSTests(ctx context.Context, doc *goquery.Document) ([]Warning, int, er
 		return results, totalTests, err
 	}
 
-	inlineStyleResults := testInlineStyles(doc)
+	styleCounts := countInlineStyles(doc)
+	inlineStyleResults := testInlineStyles(doc, styleCounts)
 	totalTests = totalTests + len(cssInlineRegexTests) + len(styleInlineAttributes)
 	for key, count := range inlineStyleResults {
 		result, err := cie.getTest(key)
@@ -62,15 +63,6 @@ func runCSSTests(ctx context.Context, doc *goquery.Document) ([]Warning, int, er
 			results = append(results, result)
 		}
 
-	}
-
-	// get a list of all generated styles from all nodes
-	allNodeStyles := []string{}
-	for _, n := range doc.Find("*[style]").Nodes {
-		style, err := tools.GetHTMLAttributeVal(n, "style")
-		if err == nil {
-			allNodeStyles = append(allNodeStyles, style)
-		}
 	}
 
 	for key, re := range cssRegexpUnitTests {
@@ -82,8 +74,8 @@ func runCSSTests(ctx context.Context, doc *goquery.Document) ([]Warning, int, er
 
 		found := 0
 		// loop through all styles to count total
-		for _, styles := range allNodeStyles {
-			found = found + len(re.FindAllString(styles, -1))
+		for style, count := range styleCounts {
+			found += count * len(re.FindAllString(style, -1))
 		}
 
 		if found > 0 {
@@ -376,24 +368,25 @@ func isValidURL(str string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User.String() == ""
 }
 
-// Test the HTML for inline CSS styles and styling attributes
-func testInlineStyles(doc *goquery.Document) map[string]int {
-	matches := make(map[string]int)
-
-	// find all elements containing a style attribute
-	styles := doc.Find("[style]").Nodes
-	for _, s := range styles {
-		style, err := tools.GetHTMLAttributeVal(s, "style")
-		if err != nil {
-			continue
+// Count identical styles so each regular expression only needs to check them once.
+func countInlineStyles(doc *goquery.Document) map[string]int {
+	counts := make(map[string]int)
+	for _, node := range doc.Find("[style]").Nodes {
+		if style, err := tools.GetHTMLAttributeVal(node, "style"); err == nil {
+			counts[style]++
 		}
+	}
 
+	return counts
+}
+
+// Test the HTML for inline CSS styles and styling attributes
+func testInlineStyles(doc *goquery.Document, styleCounts map[string]int) map[string]int {
+	matches := make(map[string]int)
+	for style, count := range styleCounts {
 		for id, test := range cssInlineRegexTests {
 			if test.MatchString(style) {
-				if _, ok := matches[id]; !ok {
-					matches[id] = 0
-				}
-				matches[id]++
+				matches[id] += count
 			}
 		}
 	}

@@ -55,7 +55,7 @@ func TestInlineStyleDetection(t *testing.T) {
 			t.Fail()
 		}
 
-		results := testInlineStyles(doc)
+		results := testInlineStyles(doc, countInlineStyles(doc))
 
 		matches := []string{}
 		uniqMap := make(map[string]bool)
