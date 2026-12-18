@@ -79,3 +79,28 @@ func assertEqual(t *testing.T, a any, b any, message string) {
 	message = fmt.Sprintf("%s: \"%v\" != \"%v\"", message, a, b)
 	t.Fatal(message)
 }
+
+func TestRepeatedInlineStyles(t *testing.T) {
+	html := strings.Repeat(`<p style="padding:1rem 2rem">Item</p>`, 3) + `<p style="padding:0">Total</p>`
+	result, err := RunTests(t.Context(), html)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := make(map[string]int)
+	for _, w := range result.Warnings {
+		found[w.Slug] = w.Score.Found
+	}
+	assertEqual(t, 4, found["css-padding"], "padding count")
+	assertEqual(t, 6, found["css-unit-rem"], "rem count")
+}
+
+func BenchmarkRepeatedInlineStyles(b *testing.B) {
+	const row = `<tr><td style="padding:8px; border-bottom:1px solid #ddd">Item</td><td style="padding:8px; text-align:right">$10</td></tr>`
+	html := "<table>" + strings.Repeat(row, 50) + "</table>"
+	for b.Loop() {
+		if _, err := RunTests(b.Context(), html); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
