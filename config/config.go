@@ -225,6 +225,9 @@ var (
 	// POP3TLSKey TLS certificate key
 	POP3TLSKey string
 
+	// EnableSMS enables the optional SMS capture endpoint.
+	EnableSMS bool
+
 	// EnableSpamAssassin must be <host>:<port>, unix:<path> or "postmark"
 	EnableSpamAssassin string
 

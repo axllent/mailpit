@@ -33,9 +33,13 @@ export default {
 		this.refreshUI();
 	},
 
+	beforeUnmount() {
+		clearTimeout(this.refreshTimer);
+	},
+
 	methods: {
 		refreshUI() {
-			window.setTimeout(() => {
+			this.refreshTimer = window.setTimeout(() => {
 				this.$forceUpdate();
 				this.refreshUI();
 			}, 30000);
@@ -48,7 +52,7 @@ export default {
 
 		getPrimaryEmailTo(message) {
 			if (message.To && message.To.length > 0) {
-				return message.To[0].Address;
+				return message.SMS ? message.To[0].Name : message.To[0].Address;
 			}
 
 			return "[ Undisclosed recipients ]";
@@ -203,6 +207,8 @@ export default {
 	<template v-else>
 		<p class="text-center mt-5">
 			<span v-if="loadingMessages > 0" class="text-muted"> Loading messages... </span>
+			<template v-else-if="!$route.query.q && $route.query.channel === 'sms'">No SMS messages</template>
+			<template v-else-if="!$route.query.q && $route.query.channel === 'email'">No email messages</template>
 			<template v-else-if="getSearch()"
 				>No results for <code>{{ getSearch() }}</code></template
 			>

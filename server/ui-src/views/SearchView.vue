@@ -2,6 +2,7 @@
 import About from "../components/AppAbout.vue";
 import AjaxLoader from "../components/AjaxLoader.vue";
 import CommonMixins from "../mixins/CommonMixins";
+import ChannelTabs from "../components/ChannelTabs.vue";
 import ListMessages from "../components/ListMessages.vue";
 import MessagesMixins from "../mixins/MessagesMixins";
 import NavSearch from "../components/NavSearch.vue";
@@ -15,6 +16,7 @@ export default {
 	components: {
 		About,
 		AjaxLoader,
+		ChannelTabs,
 		ListMessages,
 		NavSearch,
 		NavTags,
@@ -95,7 +97,9 @@ export default {
 		},
 
 		// handler for websocket new messages - debounced search refresh
-		handleWSNew() {
+		handleWSNew(message) {
+			const channel = this.$route?.query.channel;
+			if ((channel === "sms" && !message?.SMS) || (channel === "email" && message?.SMS)) return;
 			if (pagination.start > 0) {
 				return;
 			}
@@ -110,16 +114,19 @@ export default {
 		},
 
 		scheduleSearchRefresh() {
-			this.newMessageTimer = setTimeout(() => {
-				this.newMessagesPending = false;
-				this.loadMessages(() => {
-					this.newMessageTimer = null;
-					if (this.newMessagesPending && pagination.start < 1) {
-						this.newMessagesPending = false;
-						this.scheduleSearchRefresh();
-					}
-				});
-			}, 3000);
+			this.newMessageTimer = setTimeout(
+				() => {
+					this.newMessagesPending = false;
+					this.loadMessages(() => {
+						this.newMessageTimer = null;
+						if (this.newMessagesPending && pagination.start < 1) {
+							this.newMessagesPending = false;
+							this.scheduleSearchRefresh();
+						}
+					});
+				},
+				this.$route?.query.channel && !this.$route.query.q ? 250 : 3000,
+			);
 		},
 
 		// handler for websocket message updates
@@ -233,8 +240,9 @@ export default {
 			<About />
 		</div>
 
-		<div class="col-xl-10 col-md-9 mh-100 ps-0 ps-md-2 pe-0">
-			<div id="message-page" class="mh-100" style="overflow-y: auto">
+		<div class="col-xl-10 col-md-9 mh-100 ps-0 ps-md-2 pe-0 d-flex flex-column">
+			<ChannelTabs v-if="mailbox.smsEnabled" />
+			<div id="message-page" class="flex-grow-1 overflow-y-auto">
 				<ListMessages :loading-messages="loading" />
 			</div>
 		</div>

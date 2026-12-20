@@ -43,7 +43,11 @@ type Route struct {
 	Params any
 	// Body is the type of the JSON request body (ideally the type the handler decodes into), or nil.
 	Body any
-	// Response is the type of a successful (200) response body.
+	// FormBody is the type of a URL-encoded request body (`formData:"name"` field tags), as an alternative to Body.
+	FormBody any
+	// SuccessStatus overrides the default HTTP 200 response status.
+	SuccessStatus int
+	// Response is the type of a successful response body.
 	Response any
 	// ResponseDescription is the description of the successful response. (The descriptions of the error responses
 	// are the same for every route, and are set by the generator.)
@@ -58,8 +62,18 @@ type Route struct {
 	NotFound bool
 	// JSONErrors documents error responses as JSON rather than plain text (the send API).
 	JSONErrors bool
+	// ErrorResponse overrides the type of the JSON error responses.
+	ErrorResponse any
 	// ExtraErrors are additional documented error status codes (in addition to 400, and 404 if NotFound).
 	ExtraErrors []int
+}
+
+// StatusCode is the documented success status for the operation.
+func (r Route) StatusCode() int {
+	if r.SuccessStatus != 0 {
+		return r.SuccessStatus
+	}
+	return http.StatusOK
 }
 
 // TextBody is the Response type of plain text (or HTML) responses.
@@ -92,6 +106,11 @@ type attachmentParams struct {
 	PartID string `path:"partID" json:"-"`
 }
 
+type captureSMSParams struct {
+	// Any Twilio Account SID, which is returned in the response
+	AccountSid string `path:"AccountSid" json:"-"`
+}
+
 type releaseParams struct {
 	// Message database ID
 	ID string `path:"id" json:"-"`
@@ -110,7 +129,7 @@ type readStatusParams struct {
 }
 
 type searchParams struct {
-	// Search query
+	// Search query. Use channel:sms or channel:email to restrict the results to one channel.
 	Query string `query:"query" required:"true" json:"-"`
 	// Pagination offset
 	Start string `query:"start" default:"0" json:"-"`
@@ -121,7 +140,7 @@ type searchParams struct {
 }
 
 type deleteSearchParams struct {
-	// Search query
+	// Search query. Use channel:sms or channel:email to restrict the results to one channel.
 	Query string `query:"query" required:"true" json:"-"`
 	// [Timezone identifier](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) used only for `before:` & `after:` searches (eg: "Pacific/Auckland").
 	TZ string `query:"tz" json:"-"`
@@ -260,6 +279,29 @@ var Routes = []Route{
 		ContentTypes:        []string{textType},
 		ResponseDescription: "Plain text \"ok\" response",
 		ResponseExample:     TextBody("ok"),
+	},
+	{
+		Method:  http.MethodPost,
+		Path:    "/2010-04-01/Accounts/{AccountSid}/Messages.json",
+		Handler: CaptureSMS,
+		Enabled: func() bool { return config.EnableSMS },
+		SendAPI: true,
+		ID:      "CaptureSMS",
+		Tag:     "message",
+		Summary: "Capture an SMS (Twilio-compatible)",
+		Description: "Compatible with Twilio's [create message](https://www.twilio.com/docs/messaging/api/message-resource#create-a-message-resource) " +
+			"operation, so the base URL of an existing Twilio client can be changed to Mailpit.\n" +
+			"The text is stored in the mailbox and never sent to Twilio or to a phone.\n\n" +
+			"Requires `--enable-sms`, and uses the send API authentication.",
+		Params:              captureSMSParams{},
+		FormBody:            twilioMessageRequest{},
+		SuccessStatus:       http.StatusCreated,
+		Response:            twilioMessage{},
+		ResponseDescription: "Twilio message resource",
+		ContentTypes:        []string{jsonType},
+		JSONErrors:          true,
+		ErrorResponse:       twilioError{},
+		ExtraErrors:         []int{http.StatusRequestEntityTooLarge, http.StatusInternalServerError},
 	},
 	{
 		Method:  http.MethodPost,

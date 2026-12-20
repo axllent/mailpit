@@ -97,6 +97,7 @@ export default {
 					// refresh mailbox stats
 					mailbox.total = response.Data.Total;
 					mailbox.unread = response.Data.Unread;
+					mailbox.smsUnread = response.Data.SMSUnread || 0;
 
 					// detect version updated, refresh is needed
 					if (this.version !== response.Data.Version) {

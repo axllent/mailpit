@@ -358,12 +358,12 @@ func middleWareFunc(fn http.HandlerFunc) http.HandlerFunc {
 		// A browser navigation (a form submitted from a page, which can send a "text/plain" body without CORS) is
 		// never how the API is used: the UI uses fetch(), and other clients do not send Sec-Fetch-Mode. The
 		// handlers decode their JSON without looking at the Content-Type, so this is what refuses a form.
-		if strings.HasPrefix(r.URL.Path, config.Webroot+"api/") && isNavigationWithBody(r) {
+		if isAPIRoute(r.URL.Path) && isNavigationWithBody(r) {
 			http.Error(w, "Blocked: the API is not available to form submissions", http.StatusForbidden)
 			return
 		}
 
-		if strings.HasPrefix(r.URL.Path, config.Webroot+"api/") || isHTMLPreviewRoute(r.URL.Path) {
+		if isAPIRoute(r.URL.Path) || isHTMLPreviewRoute(r.URL.Path) {
 			if allowed := corsOriginAccessControl(r); !allowed {
 				http.Error(w, "Blocked due to CORS violation", http.StatusForbidden)
 				return
@@ -408,6 +408,12 @@ func middleWareFunc(fn http.HandlerFunc) http.HandlerFunc {
 		gzr := gzipResponseWriter{Writer: gz, ResponseWriter: w}
 		fn(gzr, r)
 	}
+}
+
+// isAPIRoute returns whether the path is an API route, including the Twilio-compatible one which has to be
+// served from Twilio's own path.
+func isAPIRoute(path string) bool {
+	return strings.HasPrefix(path, config.Webroot+"api/") || strings.HasPrefix(path, config.Webroot+"2010-04-01/")
 }
 
 // isNavigationWithBody returns whether the request changes something and is a browser navigation (such as a
@@ -545,7 +551,7 @@ func index(w http.ResponseWriter, r *http.Request) {
 </head>
 
 <body class="h-100">
-	<div class="container-fluid h-100 d-flex flex-column" id="app" data-webroot="{{ .Webroot }}" data-version="{{ .Version }}">
+	<div class="container-fluid h-100 d-flex flex-column" id="app" data-webroot="{{ .Webroot }}" data-version="{{ .Version }}" data-sms="{{ .SMS }}">
 		<noscript class="alert alert-warning position-absolute top-50 start-50 translate-middle">
 			You need a browser with JavaScript enabled to use Mailpit
 		</noscript>
@@ -562,10 +568,12 @@ func index(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := struct {
+		SMS     bool
 		Webroot string
 		Version string
 		Nonce   string
 	}{
+		SMS:     config.EnableSMS,
 		Webroot: config.Webroot,
 		Version: config.Version,
 		Nonce:   r.Header.Get("mp-nonce"),

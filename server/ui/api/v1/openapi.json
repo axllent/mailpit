@@ -14,6 +14,78 @@
     "version": "v1"
   },
   "paths": {
+    "/2010-04-01/Accounts/{AccountSid}/Messages.json": {
+      "post": {
+        "tags": [
+          "message"
+        ],
+        "summary": "Capture an SMS (Twilio-compatible)",
+        "description": "Compatible with Twilio's [create message](https://www.twilio.com/docs/messaging/api/message-resource#create-a-message-resource) operation, so the base URL of an existing Twilio client can be changed to Mailpit.\nThe text is stored in the mailbox and never sent to Twilio or to a phone.\n\nRequires `--enable-sms`, and uses the send API authentication.",
+        "operationId": "CaptureSMS",
+        "parameters": [
+          {
+            "name": "AccountSid",
+            "in": "path",
+            "description": "Any Twilio Account SID, which is returned in the response",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/FormDataTwilioMessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Twilio message resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwilioMessage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "JSON error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwilioError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "JSON error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwilioError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "JSON error response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwilioError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chaos": {
       "get": {
         "tags": [
@@ -897,7 +969,7 @@
           {
             "name": "query",
             "in": "query",
-            "description": "Search query",
+            "description": "Search query. Use channel:sms or channel:email to restrict the results to one channel.",
             "required": true,
             "schema": {
               "type": "string"
@@ -964,7 +1036,7 @@
           {
             "name": "query",
             "in": "query",
-            "description": "Search query",
+            "description": "Search query. Use channel:sms or channel:email to restrict the results to one channel.",
             "required": true,
             "schema": {
               "type": "string"
@@ -1624,6 +1696,41 @@
         },
         "type": "object"
       },
+      "FormDataTwilioMessageRequest": {
+        "description": "twilioMessageRequest documents the form fields which are used. Twilio's other fields are accepted and ignored.",
+        "properties": {
+          "Body": {
+            "description": "Message text, up to 1,600 characters",
+            "examples": [
+              "Your verification code is 001234"
+            ],
+            "type": "string"
+          },
+          "From": {
+            "description": "Sender phone number or alphanumeric sender ID. Required unless MessagingServiceSid is set.",
+            "examples": [
+              "+15550199"
+            ],
+            "type": "string"
+          },
+          "MessagingServiceSid": {
+            "description": "Messaging Service SID, shown as the sender if From is not set",
+            "type": "string"
+          },
+          "To": {
+            "description": "Recipient phone number",
+            "examples": [
+              "+15550100"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "To",
+          "Body"
+        ],
+        "type": "object"
+      },
       "HTMLCheckResponse": {
         "description": "Response represents the HTML check response struct",
         "properties": {
@@ -2158,6 +2265,10 @@
             },
             "type": "array"
           },
+          "SMS": {
+            "description": "Whether this message was captured by the SMS endpoint",
+            "type": "boolean"
+          },
           "Size": {
             "description": "Message size in bytes (total)",
             "examples": [
@@ -2247,6 +2358,12 @@
             "examples": [
               2
             ],
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sms_unread": {
+            "description": "Unread SMS in the entire mailbox when SMS capture is enabled",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -2768,6 +2885,119 @@
             "description": "Score at which a message is treated as spam: the required score of the SpamAssassin server\n(5 for Postmark)",
             "format": "double",
             "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "TwilioError": {
+        "description": "twilioError is Twilio's error response.",
+        "properties": {
+          "code": {
+            "description": "Twilio error code",
+            "format": "int64",
+            "type": "integer"
+          },
+          "message": {
+            "description": "Error message",
+            "type": "string"
+          },
+          "more_info": {
+            "description": "Twilio documentation of the error code",
+            "type": "string"
+          },
+          "status": {
+            "description": "HTTP status code",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "TwilioMessage": {
+        "description": "twilioMessage is Twilio's Message resource.",
+        "properties": {
+          "account_sid": {
+            "description": "Account SID from the request path",
+            "type": "string"
+          },
+          "api_version": {
+            "description": "Twilio API version",
+            "type": "string"
+          },
+          "body": {
+            "description": "Message text",
+            "type": "string"
+          },
+          "date_created": {
+            "description": "Time of capture (RFC 2822)",
+            "type": "string"
+          },
+          "date_sent": {
+            "description": "Always null, as the message is never sent",
+            "type": "string"
+          },
+          "date_updated": {
+            "description": "Time of capture (RFC 2822)",
+            "type": "string"
+          },
+          "direction": {
+            "description": "Always outbound-api",
+            "type": "string"
+          },
+          "error_code": {
+            "description": "Always null",
+            "type": "integer"
+          },
+          "error_message": {
+            "description": "Always null",
+            "type": "string"
+          },
+          "from": {
+            "description": "Sender, or null if only a Messaging Service was given",
+            "type": "string"
+          },
+          "messaging_service_sid": {
+            "description": "Messaging Service SID, or null",
+            "type": "string"
+          },
+          "num_media": {
+            "description": "Always 0",
+            "type": "string"
+          },
+          "num_segments": {
+            "description": "Number of SMS segments the text would be split into",
+            "type": "string"
+          },
+          "price": {
+            "description": "Always null",
+            "type": "string"
+          },
+          "price_unit": {
+            "description": "Always null",
+            "type": "string"
+          },
+          "sid": {
+            "description": "Message SID, which is also the local part of the captured message's Message-ID",
+            "type": "string"
+          },
+          "status": {
+            "description": "Always queued",
+            "type": "string"
+          },
+          "subresource_uris": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Related resources, which Mailpit does not serve",
+            "type": "object"
+          },
+          "to": {
+            "description": "Recipient",
+            "type": "string"
+          },
+          "uri": {
+            "description": "Resource path, which Mailpit does not serve",
+            "type": "string"
           }
         },
         "type": "object"

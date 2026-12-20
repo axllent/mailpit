@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/axllent/mailpit/internal/auth"
 	"github.com/axllent/mailpit/server/apiv1"
 )
 
@@ -17,6 +18,9 @@ var pathParam = regexp.MustCompile(`\{[^}]+\}`)
 // Every documented route is registered, as the one which is documented, whatever the webroot is.
 // The routes which are not registered from the table are exactly the ones which are known to be registered elsewhere.
 func TestAPIRoutesAreRegistered(t *testing.T) {
+	origSMS := config.EnableSMS
+	t.Cleanup(func() { config.EnableSMS = origSMS })
+	config.EnableSMS = true
 	origWebroot, origSA, origRspamd := config.Webroot, config.EnableSpamAssassin, config.EnableRspamd
 	t.Cleanup(func() {
 		config.Webroot, config.EnableSpamAssassin, config.EnableRspamd = origWebroot, origSA, origRspamd
@@ -131,6 +135,41 @@ func TestOpenAPISpec(t *testing.T) {
 
 		if len(withRoot["paths"].(map[string]any)) != len(doc["paths"].(map[string]any)) {
 			t.Errorf("%s: the paths changed with a webroot", path)
+		}
+	}
+}
+
+func TestSMSRequiresOptInAndSendAuth(t *testing.T) {
+	old, creds, accept := config.EnableSMS, auth.SendAPICredentials, config.SendAPIAuthAcceptAny
+	t.Cleanup(func() {
+		config.EnableSMS, auth.SendAPICredentials, config.SendAPIAuthAcceptAny = old, creds, accept
+	})
+	target := config.Webroot + "2010-04-01/Accounts/AC123/Messages.json"
+	config.EnableSMS = false
+	if _, pattern := apiRoutes().Handler(httptest.NewRequest(http.MethodPost, target, nil)); pattern != "" {
+		t.Fatalf("SMS route registered by default: %q", pattern)
+	}
+
+	config.EnableSMS = true
+	config.SendAPIAuthAcceptAny = false
+	if err := auth.SetSendAPIAuth("tester:testpassword"); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	apiRoutes().ServeHTTP(w, httptest.NewRequest(http.MethodPost, target, nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated SMS capture returned %d", w.Code)
+	}
+
+	// the route is outside of /api/, but a web page must not be able to submit to it either
+	for header, value := range map[string]string{"Sec-Fetch-Mode": "navigate", "Origin": "https://attacker.test"} {
+		req := httptest.NewRequest(http.MethodPost, target, nil)
+		req.SetBasicAuth("tester", "testpassword")
+		req.Header.Set(header, value)
+		w = httptest.NewRecorder()
+		apiRoutes().ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: %s returned %d", header, value, w.Code)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,7 +238,7 @@ func TestResponseDescriptions(t *testing.T) {
 
 	// every route's successful response is described by the route, none by the library default
 	for _, rt := range apiv1.Routes {
-		if got := description(rt.Path, strings.ToLower(rt.Method), "200"); got != rt.ResponseDescription {
+		if got := description(rt.Path, strings.ToLower(rt.Method), strconv.Itoa(rt.StatusCode())); got != rt.ResponseDescription {
 			t.Errorf("%s %s: description %q, want %q", rt.Method, rt.Path, got, rt.ResponseDescription)
 		}
 	}
@@ -269,7 +270,7 @@ func TestResponseExamples(t *testing.T) {
 			}
 		}
 
-		for ct, media := range content(rt.Path, strings.ToLower(rt.Method), "200") {
+		for ct, media := range content(rt.Path, strings.ToLower(rt.Method), strconv.Itoa(rt.StatusCode())) {
 			var got any
 
 			examples, has := media.(object)["examples"].(object)

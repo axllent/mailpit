@@ -62,6 +62,9 @@ type MessagesSummary struct {
 	// example: 10
 	Unread uint64 `json:"unread"`
 
+	// Unread SMS in the entire mailbox when SMS capture is enabled
+	SMSUnread uint64 `json:"sms_unread,omitempty"`
+
 	// Legacy - now undocumented in API specs but left for backwards compatibility.
 	// Removed from API documentation 2023-07-12
 	// openapi:ignore
@@ -106,6 +109,7 @@ func GetMessages(w http.ResponseWriter, r *http.Request) {
 	res.Count = uint64(len(messages)) // legacy - now undocumented in API specs
 	res.Total = stats.Total
 	res.Unread = stats.Unread
+	res.SMSUnread = storage.CountUnreadSMS()
 	res.Tags = stats.Tags
 	res.MessagesCount = stats.Total
 	res.MessagesUnreadCount = stats.Unread
@@ -226,6 +230,7 @@ func Search(w http.ResponseWriter, r *http.Request) {
 	res.Total = stats.Total                     // total messages in mailbox
 	res.MessagesCount = tools.SafeUint64(results)
 	res.Unread = stats.Unread
+	res.SMSUnread = storage.CountUnreadSMS()
 	res.Tags = stats.Tags
 
 	unread, err := storage.SearchUnreadCount(search, r.URL.Query().Get("tz"), beforeTS)

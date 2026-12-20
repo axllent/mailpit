@@ -2,6 +2,7 @@
 import About from "../components/AppAbout.vue";
 import AjaxLoader from "../components/AjaxLoader.vue";
 import CommonMixins from "../mixins/CommonMixins";
+import ChannelTabs from "../components/ChannelTabs.vue";
 import ListMessages from "../components/ListMessages.vue";
 import MessagesMixins from "../mixins/MessagesMixins";
 import NavMailbox from "../components/NavMailbox.vue";
@@ -15,6 +16,7 @@ export default {
 	components: {
 		About,
 		AjaxLoader,
+		ChannelTabs,
 		ListMessages,
 		NavMailbox,
 		NavTags,
@@ -244,8 +246,9 @@ export default {
 			<About />
 		</div>
 
-		<div class="col-xl-10 col-md-9 mh-100 ps-0 ps-md-2 pe-0">
-			<div id="message-page" class="mh-100" style="overflow-y: auto">
+		<div class="col-xl-10 col-md-9 mh-100 ps-0 ps-md-2 pe-0 d-flex flex-column">
+			<ChannelTabs v-if="mailbox.smsEnabled" />
+			<div id="message-page" class="flex-grow-1 overflow-y-auto">
 				<ListMessages :loading-messages="loading" />
 			</div>
 		</div>

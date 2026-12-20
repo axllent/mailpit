@@ -407,7 +407,14 @@ func searchQueryBuilder(searchString, timezone string, needTerms bool) (*sqlf.St
 			continue
 		}
 
-		if strings.HasPrefix(lw, "to:") {
+		if strings.HasPrefix(lw, "channel:") {
+			if lw != "channel:sms" && lw != "channel:email" {
+				return nil, fmt.Errorf("invalid channel in %q", w)
+			}
+			// Older messages have no SMS field and are always email.
+			sms := (lw == "channel:sms") != exclude
+			where("COALESCE(json_extract(m.Metadata, '$.SMS'), 0) = ?", sms)
+		} else if strings.HasPrefix(lw, "to:") {
 			w = cleanString(w[3:])
 			if w != "" {
 				if exclude {

@@ -74,11 +74,11 @@ export default {
 
 			const urlParams = new URLSearchParams(window.location.search);
 			const q = urlParams.get("q")?.trim();
-			if (!q) {
-				return false;
+			const channel = urlParams.get("channel");
+			if (channel === "sms" || channel === "email") {
+				return ("channel:" + channel + " " + (q || "")).trim();
 			}
-
-			return q;
+			return q || false;
 		},
 
 		getPaginationParams() {

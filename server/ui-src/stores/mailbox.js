@@ -19,6 +19,8 @@ const storageToStringArray = (key) => {
 
 // global mailbox info
 export const mailbox = reactive({
+	smsEnabled: document.getElementById("app")?.dataset.sms === "true",
+	smsUnread: 0,
 	total: 0, // total number of messages in database
 	unread: 0, // total unread messages in database
 	count: 0, // total in mailbox or search

@@ -231,13 +231,17 @@ func (g *generator) addRoute(r *openapi31.Reflector, rt apiv1.Route) error {
 		oc.AddReqStructure(rt.Body, openapi.WithContentType("application/json"))
 	}
 
+	if rt.FormBody != nil {
+		oc.AddReqStructure(rt.FormBody, openapi.WithContentType("application/x-www-form-urlencoded"))
+	}
+
 	resp := rt.Response
 	if _, ok := resp.(apiv1.BinaryBody); ok {
 		resp = binary("")
 	}
 
 	for _, ct := range rt.ContentTypes {
-		oc.AddRespStructure(resp, openapi.WithHTTPStatus(http.StatusOK), openapi.WithContentType(ct))
+		oc.AddRespStructure(resp, openapi.WithHTTPStatus(rt.StatusCode()), openapi.WithContentType(ct))
 	}
 
 	var errBody any = apiv1.TextBody("")
@@ -245,6 +249,9 @@ func (g *generator) addRoute(r *openapi31.Reflector, rt apiv1.Route) error {
 	errType := "text/plain"
 	if rt.JSONErrors {
 		errBody, errType = jsonError{}, "application/json"
+		if rt.ErrorResponse != nil {
+			errBody = rt.ErrorResponse
+		}
 	}
 
 	oc.AddRespStructure(errBody, openapi.WithHTTPStatus(http.StatusBadRequest), openapi.WithContentType(errType))
@@ -267,6 +274,11 @@ func (g *generator) addRoute(r *openapi31.Reflector, rt apiv1.Route) error {
 	op := operationOf(&item, rt.Method)
 	if op == nil {
 		return fmt.Errorf("operation not found in the specification")
+	}
+
+	// the path parameters struct is also reflected as an empty JSON body, which a form route does not have
+	if rt.Body == nil && rt.FormBody != nil && op.RequestBody != nil && op.RequestBody.RequestBody != nil {
+		delete(op.RequestBody.RequestBody.Content, "application/json")
 	}
 
 	for _, p := range op.Parameters {
@@ -303,12 +315,12 @@ func (g *generator) addRoute(r *openapi31.Reflector, rt apiv1.Route) error {
 		errDescription = jsonErrorDescription
 	}
 
-	if err := setResponse(http.StatusOK, rt.ResponseDescription); err != nil {
+	if err := setResponse(rt.StatusCode(), rt.ResponseDescription); err != nil {
 		return err
 	}
 
 	if rt.ResponseExample != nil {
-		ok := op.Responses.MapOfResponseOrReferenceValues[strconv.Itoa(http.StatusOK)].Response
+		ok := op.Responses.MapOfResponseOrReferenceValues[strconv.Itoa(rt.StatusCode())].Response
 
 		for _, ct := range rt.ContentTypes {
 			media, found := ok.Content[ct]

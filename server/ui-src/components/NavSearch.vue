@@ -47,7 +47,8 @@ export default {
 			}
 
 			this.delete(uri, false, () => {
-				this.$router.push("/");
+				if (this.$route.query.channel && !this.$route.query.q) this.loadMessages();
+				else this.$router.push("/");
 			});
 		},
 
@@ -80,7 +81,11 @@ export default {
 		</div>
 
 		<div class="list-group my-2" :class="mailbox.uiConfig.Label ? 'mt-0' : ''">
-			<RouterLink to="/" class="list-group-item list-group-item-action" @click="pagination.start = 0">
+			<RouterLink
+				:to="$route.query.channel && !$route.query.q ? '/?channel=all' : '/'"
+				class="list-group-item list-group-item-action"
+				@click="pagination.start = 0"
+			>
 				<i class="bi bi-arrow-return-left me-1"></i>
 				<span class="ms-1">Inbox</span>
 				<span

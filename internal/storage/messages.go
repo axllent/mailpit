@@ -32,6 +32,16 @@ import (
 // The username is the authentication username of either the SMTP or HTTP client (blank for none).
 // Returns the database ID of the saved message.
 func Store(body *[]byte, username *string) (string, error) {
+	return store(body, username, false)
+}
+
+// StoreSMS stores a locally captured SMS in the mailbox. Its channel comes
+// from the handler, never from a user-supplied header or tag.
+func StoreSMS(body *[]byte, username *string) (string, error) {
+	return store(body, username, true)
+}
+
+func store(body *[]byte, username *string, sms bool) (string, error) {
 	// Parse message body with enmime
 	env, err := storeParser.ReadEnvelope(bytes.NewReader(*body))
 	if err != nil {
@@ -49,6 +59,7 @@ func Store(body *[]byte, username *string) (string, error) {
 	}
 
 	obj := Metadata{
+		SMS:     sms,
 		From:    from,
 		To:      addressToSlice(env, "To"),
 		Cc:      addressToSlice(env, "Cc"),
@@ -148,6 +159,9 @@ func Store(body *[]byte, username *string) (string, error) {
 
 	// extract tags using pre-set tag filters, empty slice if not set
 	tags := findTagsInRawMessage(body)
+	if sms {
+		tags = append([]string{"SMS"}, tags...)
+	}
 
 	// extract tags from search matches
 	tags = append(tags, tagFilterMatches(id)...)
@@ -205,6 +219,7 @@ func Store(body *[]byte, username *string) (string, error) {
 		Snippet:     snippet,
 		OTP:         otp,
 		URL:         link,
+		SMS:         sms,
 	}
 	if c.From == nil {
 		c.From = &mail.Address{}
@@ -223,8 +238,8 @@ func Store(body *[]byte, username *string) (string, error) {
 	}
 
 	websockets.Broadcast("new", c)
-	// Keep extracted codes and links out of outgoing webhooks.
-	if config.WebhookURL != "" {
+	// Keep SMS and extracted codes out of outgoing email webhooks.
+	if !sms && config.WebhookURL != "" {
 		hook := *c
 		hook.OTP = ""
 		hook.URL = ""
@@ -290,6 +305,7 @@ func List(start int, beforeTS int64, limit int) ([]MessageSummary, error) {
 		em.Username = meta.Username
 		em.OTP = meta.OTP
 		em.URL = meta.URL
+		em.SMS = meta.SMS
 
 		em.Created = time.UnixMilli(int64(created))
 		em.ID = id

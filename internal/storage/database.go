@@ -316,6 +316,19 @@ func CountUnread() uint64 {
 	return uint64(total)
 }
 
+// CountUnreadSMS counts captured SMS independently of editable tags.
+func CountUnreadSMS() uint64 {
+	if !config.EnableSMS {
+		return 0
+	}
+	var total float64
+	_ = sqlf.From(tenant("mailbox")).
+		Select("COUNT(*)").To(&total).
+		Where("Read = 0 AND json_extract(Metadata, '$.SMS') = 1").
+		QueryRowAndClose(context.TODO(), db)
+	return uint64(total)
+}
+
 // CountRead returns the number of emails in the database that are read.
 func CountRead() uint64 {
 	var total float64 // use float64 for rqlite compatibility

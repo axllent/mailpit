@@ -105,6 +105,7 @@ func init() {
 	rootCmd.Flags().BoolVar(&config.BlockRemoteCSSAndFonts, "block-remote-css-and-fonts", config.BlockRemoteCSSAndFonts, "Block access to remote CSS & fonts")
 	rootCmd.Flags().BoolVar(&config.AllowInternalHTTPRequests, "allow-internal-http-requests", config.AllowInternalHTTPRequests, "Allow link checker, HTML checker & screenshots to access internal IP addresses")
 	rootCmd.Flags().BoolVar(&config.DisableLinkCheckRateLimit, "disable-link-check-rate-limit", config.DisableLinkCheckRateLimit, "Disable the per-domain rate limiter and result cache used by the link checker")
+	rootCmd.Flags().BoolVar(&config.EnableSMS, "enable-sms", config.EnableSMS, "Capture SMS sent with the Twilio API")
 	rootCmd.Flags().StringVar(&config.EnableSpamAssassin, "enable-spamassassin", config.EnableSpamAssassin, "Enable integration with SpamAssassin (<host>:<port>, unix:<path> or postmark)")
 	rootCmd.Flags().StringVar(&config.EnableRspamd, "enable-rspamd", config.EnableRspamd, "Enable integration with Rspamd (https://<password>@<host>:<port>)")
 	rootCmd.Flags().BoolVar(&config.AllowUntrustedTLS, "allow-untrusted-tls", config.AllowUntrustedTLS, "Do not verify HTTPS certificates (link checker & screenshots)")
@@ -231,6 +232,7 @@ func initConfigFromEnv() {
 	if getEnabledFromEnv("MP_DISABLE_LINK_CHECK_RATE_LIMIT") {
 		config.DisableLinkCheckRateLimit = true
 	}
+	config.EnableSMS = getEnabledFromEnv("MP_ENABLE_SMS")
 	if len(os.Getenv("MP_ENABLE_SPAMASSASSIN")) > 0 {
 		config.EnableSpamAssassin = os.Getenv("MP_ENABLE_SPAMASSASSIN")
 	}

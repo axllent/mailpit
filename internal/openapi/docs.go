@@ -359,7 +359,7 @@ func inlineStruct(t reflect.Type) bool {
 }
 
 func propertyName(f reflect.StructField) string {
-	for _, k := range []string{"path", "query", "json"} {
+	for _, k := range []string{"path", "query", "formData", "json"} {
 		if tag := strings.Split(f.Tag.Get(k), ",")[0]; tag != "" && tag != "-" {
 			return tag
 		}

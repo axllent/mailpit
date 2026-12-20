@@ -360,7 +360,7 @@ export default {
 
 		getPrimaryEmailTo(message) {
 			if (message.To && message.To.length > 0) {
-				return message.To[0].Address;
+				return message.SMS ? message.To[0].Name : message.To[0].Address;
 			}
 
 			return "[ Undisclosed recipients ]";
@@ -439,7 +439,9 @@ export default {
 
 			if (mailbox.searching) {
 				const p = {
-					q: mailbox.searching,
+					q: ["sms", "email"].includes(this.$route.query.channel)
+						? mailbox.searching.replace(/^channel:(sms|email)(?: |$)/, "")
+						: mailbox.searching,
 				};
 				if (pagination.start > 0) {
 					p.start = pagination.start.toString();

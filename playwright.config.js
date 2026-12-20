@@ -28,5 +28,5 @@ export default defineConfig({
 		{ name: "default", testIgnore: /[\\/]webroot\.spec\.js$/, use: { baseURL: "http://127.0.0.1:18025/" } },
 		{ name: "webroot", testMatch: /[\\/]webroot\.spec\.js$/, use: { baseURL: "http://127.0.0.1:18026/mailpit/" } },
 	],
-	webServer: [server(18025, 11025), server(18026, 11026, "--webroot /mailpit/")],
+	webServer: [server(18025, 11025), server(18026, 11026, "--webroot /mailpit/ --enable-sms")],
 });
