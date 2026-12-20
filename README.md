@@ -1,5 +1,5 @@
 <h1 align="center">
-  Mailpit - email testing for developers
+  Mailpit - email and SMS testing for developers
 </h1>
 
 <div align="center">
@@ -22,11 +22,11 @@
 
 **Mailpit** is a small, fast, low memory, zero-dependency, multi-platform email testing tool & API for developers.
 
-It acts as an SMTP server, provides a modern web interface to view & test captured emails, and includes an API for automated integration testing.
+Capture email over SMTP or HTTP and optionally [capture test SMS](docs/sms.md) in the same inbox. Switch between **All**, **Email** and **SMS**, or copy a verification code or link straight from the message list.
 
 Mailpit was originally **inspired** by MailHog which is [no longer maintained](https://github.com/mailhog/MailHog/issues/442#issuecomment-1493415258) and hasn't seen active development or security updates for a few years now.
 
-![Mailpit](https://raw.githubusercontent.com/axllent/mailpit/develop/server/ui-src/screenshot.png)
+![Mailpit inbox in dark and light mode with All, Email and SMS tabs, unread counts, and copy buttons](docs/inbox.png)
 
 
 ## Features
@@ -35,6 +35,7 @@ Mailpit was originally **inspired** by MailHog which is [no longer maintained](h
 - Modern web UI with advanced [mail search](https://mailpit.axllent.org/docs/usage/search-filters/) to view emails (formatted HTML, highlighted HTML source, text, headers, raw source, and MIME attachments
 including image thumbnails), including optional [HTTPS](https://mailpit.axllent.org/docs/configuration/http/) & [authentication](https://mailpit.axllent.org/docs/configuration/http/)
 - [SMTP server](https://mailpit.axllent.org/docs/configuration/smtp/) with optional STARTTLS or SSL/TLS, authentication (including an "accept any" mode)
+- [Optional SMS capture](docs/sms.md) using a Twilio-compatible API, with channel filters, live unread counts and one-click copying of codes and URLs
 - A [REST API](https://mailpit.axllent.org/docs/api-v1/) for integration testing
 - Real-time web UI updates using web sockets for new mail & optional [browser notifications](https://mailpit.axllent.org/docs/usage/notifications/) when new mail is received
 - Optional [POP3 server](https://mailpit.axllent.org/docs/configuration/pop3/) to download captured message directly into your email client
@@ -51,6 +52,37 @@ easily handling tens of thousands of emails, with automatic email pruning by vol
 - [Chaos](https://mailpit.axllent.org/docs/integration/chaos/) feature to enable configurable SMTP errors to test application resilience
 - `List-Unsubscribe` syntax validation
 - Optional [webhook](https://mailpit.axllent.org/docs/integration/webhook/) for received messages
+
+
+## Test an SMS and an email
+
+Build the version in this checkout with Go, Node.js and npm. The commands below bind both listeners to localhost.
+
+```sh
+npm ci
+npm run package
+go build -o mailpit .
+./mailpit --enable-sms --listen 127.0.0.1:8025 --smtp 127.0.0.1:1025
+```
+
+In another terminal, send two test messages.
+
+```sh
+curl -fsS http://127.0.0.1:8025/2010-04-01/Accounts/AC00000000000000000000000000000000/Messages.json \
+  --data-urlencode 'To=+15550100' \
+  --data-urlencode 'From=Northstar' \
+  --data-urlencode 'Body=Your OTP is 004821. https://example.test/login'
+
+curl -fsS http://127.0.0.1:8025/api/v1/send \
+  -H 'Content-Type: application/json' \
+  -d '{"From":{"Email":"app@example.test"},"To":[{"Email":"alex@example.test"}],"Subject":"Sign in","Text":"Your code is 016953."}'
+```
+
+Open [the inbox](http://127.0.0.1:8025/). Click a code or **URL** to copy it while leaving the message unread.
+The browser remembers your last tab. **Mark all read** and **Delete all** apply to the active tab and search, including matches on other pages.
+
+SMS capture is off by default. Set `MP_ENABLE_SMS=true` or use `--enable-sms` to enable it.
+The [inbox and SMS guide](docs/sms.md) covers authentication, Docker, using Mailpit with a Twilio SDK, channel searches, clipboard behavior and reindexing existing mail.
 
 
 ## Installation
