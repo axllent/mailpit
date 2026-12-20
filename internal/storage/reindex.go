@@ -94,6 +94,9 @@ func ReindexAll() {
 			meta.Bcc = addressToSlice(env, "Bcc")
 			meta.ReplyTo = addressToSlice(env, "Reply-To")
 
+			searchText, snippet, otp, link := indexContent(env)
+			meta.URL = link
+			meta.OTP = otp
 			MetadataJSON, err := json.Marshal(meta)
 			if err != nil {
 				logger.Log().Errorf("[message] %s", err.Error())
@@ -105,8 +108,6 @@ func ReindexAll() {
 				logger.Log().Errorf("[message] %s", err.Error())
 				continue
 			}
-
-			searchText, snippet := searchTextAndSnippet(env)
 
 			u := updateStruct{}
 			u.ID = id

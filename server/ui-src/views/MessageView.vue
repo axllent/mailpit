@@ -2,6 +2,7 @@
 import AboutMailpit from "../components/AppAbout.vue";
 import AjaxLoader from "../components/AjaxLoader.vue";
 import CommonMixins from "../mixins/CommonMixins";
+import MessageActions from "../components/MessageActions.vue";
 import Message from "../components/message/MessageItem.vue";
 import Release from "../components/message/MessageRelease.vue";
 import Screenshot from "../components/message/MessageScreenshot.vue";
@@ -12,6 +13,7 @@ import dayjs from "dayjs";
 export default {
 	components: {
 		AboutMailpit,
+		MessageActions,
 		AjaxLoader,
 		Message,
 		Screenshot,
@@ -691,6 +693,7 @@ export default {
 								</div>
 							</div>
 							<div class="col-12 overflow-x-hidden mt-1">
+								<MessageActions :message="summary" />
 								<div class="text-truncates small">
 									<b>{{ summary.Subject !== "" ? summary.Subject : "[ no subject ]" }}</b>
 								</div>

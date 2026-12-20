@@ -50,7 +50,7 @@ func checkSearchTextAndSnippet(t testing.TB, raw []byte) {
 		t.Fatal(err)
 	}
 
-	gotSearch, gotSnippet := searchTextAndSnippet(env)
+	gotSearch, gotSnippet, _, _ := indexContent(env)
 	wantSearch, wantSnippet := refSearchTextAndSnippet(t, raw)
 	if gotSearch != wantSearch {
 		t.Fatalf("search text mismatch for %q:\n got: %q\nwant: %q", raw, gotSearch, wantSearch)

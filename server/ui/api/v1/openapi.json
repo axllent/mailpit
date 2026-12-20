@@ -2129,6 +2129,13 @@
             ],
             "type": "string"
           },
+          "OTP": {
+            "description": "One-time code detected in the subject or body, if unambiguous",
+            "examples": [
+              "012345"
+            ],
+            "type": "string"
+          },
           "Read": {
             "description": "Read status",
             "examples": [
@@ -2201,6 +2208,10 @@
               "$ref": "#/components/schemas/Address"
             },
             "type": "array"
+          },
+          "URL": {
+            "description": "First HTTP or HTTPS link found in the message body",
+            "type": "string"
           },
           "Username": {
             "description": "Username used for authentication (if provided) with the SMTP or Send API",

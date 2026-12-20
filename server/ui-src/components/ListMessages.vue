@@ -1,10 +1,12 @@
 <script>
 import { mailbox } from "../stores/mailbox";
 import CommonMixins from "../mixins/CommonMixins";
+import MessageActions from "./MessageActions.vue";
 import dayjs from "dayjs";
 import { pagination } from "../stores/pagination";
 
 export default {
+	components: { MessageActions },
 	mixins: [CommonMixins],
 
 	props: {
@@ -159,6 +161,7 @@ export default {
 					</div>
 				</div>
 				<div class="col-lg-6 col-xxl-7 mt-2 mt-lg-0">
+					<MessageActions :message="message" />
 					<div class="subject text-truncate text-spaces-nowrap" data-testid="message-subject">
 						<b>{{ message.Subject !== "" ? message.Subject : "[ no subject ]" }}</b>
 					</div>

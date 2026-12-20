@@ -150,6 +150,11 @@ type MessageSummary struct {
 	// Message snippet includes up to 250 characters
 	// example: "This is a message snippet that includes up to 250 characters."
 	Snippet string
+	// First HTTP or HTTPS link found in the message body
+	URL string `json:"URL,omitempty"`
+	// One-time code detected in the subject or body, if unambiguous
+	// example: "012345"
+	OTP string `json:"OTP,omitempty"`
 }
 
 // MailboxStats struct for quick mailbox total/read lookups
@@ -165,6 +170,8 @@ type MailboxStats struct {
 // column, so any code that writes Metadata must also write MetaSearchText (see
 // createMetaSearchText), otherwise searches will match stale values.
 type Metadata struct {
+	URL      string          `json:"URL,omitempty"`
+	OTP      string          `json:"OTP,omitempty"`
 	From     *mail.Address   `json:"From,omitempty"`
 	To       []*mail.Address `json:"To,omitempty"`
 	Cc       []*mail.Address `json:"Cc,omitempty"`

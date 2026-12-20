@@ -48,7 +48,7 @@ func TestSnippetFallsBackToTextPart(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, got := searchTextAndSnippet(env); got != tt.want {
+			if _, got, _, _ := indexContent(env); got != tt.want {
 				t.Errorf("snippet %q, want %q", got, tt.want)
 			}
 
