@@ -6,6 +6,10 @@ name: Build docker images
 jobs:
   docker:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,7 +42,13 @@ jobs:
         input_string: '${{ github.ref_name }}'
         version_extractor_regex: 'v(.*)$'
 
+    - name: Install Cosign
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      with:
+        cosign-release: v3.1.7
+
     - name: Build and push
+      id: build
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
       with:
         context: .
@@ -55,3 +65,11 @@ jobs:
           ghcr.io/${{ github.repository }}:v${{ steps.semver_parser.outputs.major }}
           ghcr.io/${{ github.repository }}:v${{ steps.semver_parser.outputs.major }}.${{ steps.semver_parser.outputs.minor }}
           ghcr.io/${{ github.repository }}:latest
+
+    - name: Sign published images
+      env:
+        IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        GHCR_IMAGE: ghcr.io/${{ github.repository }}
+      run: |
+        cosign sign --yes "axllent/mailpit@${IMAGE_DIGEST}"
+        cosign sign --yes "${GHCR_IMAGE}@${IMAGE_DIGEST}"
