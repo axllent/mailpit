@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"io"
 	"maps"
+	"mime"
 	"net/url"
 	"sort"
 	"strconv"
@@ -27,6 +28,18 @@ import (
 // different boundary (one with the same boundary as a part around it can not have parts of its own), so this
 // also limits how deep they are. Real messages have up to about three.
 const MaxBoundaries = 10
+
+const (
+	// maxTolerantLength is the longest media type which is parsed with enmime's tolerant parser. The time that
+	// takes grows with the square of the length, both for encoded-words which decode into the start of the next
+	// one, and for many parameters: 2 MiB took minutes, during which no other message could be stored. Each part
+	// has up to two of these headers, and 499 parts with headers just below this limit take about 5 seconds.
+	maxTolerantLength = 4096
+
+	// maxMediaTypeLength is the longest media type of which the parameters are parsed at all. Those between the
+	// two limits are parsed with the standard library, which takes linear time but is strict.
+	maxMediaTypeLength = 64 << 10
+)
 
 // Parser parses messages with Mailpit's options. Unlike an enmime parser it can be shared, as each message
 // is parsed with a parser of its own: what is limited by MaxBoundaries is counted for each message.
@@ -58,17 +71,17 @@ func (p *Parser) ReadEnvelope(r io.Reader) (*enmime.Envelope, error) {
 func limitBoundaries(parse enmime.CustomParseMediaType, max int) enmime.CustomParseMediaType {
 	given := map[string]struct{}{}
 
-	return func(ctype string) (string, map[string]string, []string, error) {
-		mtype, params, invalid, err := parse(ctype)
+	return func(cType string) (string, map[string]string, []string, error) {
+		mType, params, invalid, err := parse(cType)
 
 		boundary, ok := params["boundary"]
-		if !ok || err != nil || !strings.HasPrefix(strings.ToLower(mtype), "multipart/") {
-			return mtype, params, invalid, err
+		if !ok || err != nil || !strings.HasPrefix(strings.ToLower(mType), "multipart/") {
+			return mType, params, invalid, err
 		}
 
 		if _, seen := given[boundary]; seen || len(given) < max {
 			given[boundary] = struct{}{}
-			return mtype, params, invalid, err
+			return mType, params, invalid, err
 		}
 
 		delete(params, "boundary")
@@ -79,10 +92,20 @@ func limitBoundaries(parse enmime.CustomParseMediaType, max int) enmime.CustomPa
 
 // ParseMediaType wraps enmime's tolerant media type parser, adding back any RFC 2231
 // parameters in a charset other than utf-8 or us-ascii that the standard library dropped.
-func ParseMediaType(ctype string) (string, map[string]string, []string, error) {
-	mtype, params, invalid, err := mediatype.Parse(ctype)
-	if err != nil || !strings.Contains(ctype, "*") {
-		return mtype, params, invalid, err
+// Long values are parsed strictly, and very long ones without their parameters.
+func ParseMediaType(cType string) (string, map[string]string, []string, error) {
+	if len(cType) > maxMediaTypeLength {
+		return parseWithoutParams(cType)
+	}
+
+	parse := mediatype.Parse
+	if len(cType) > maxTolerantLength {
+		parse = parseStrict
+	}
+
+	mType, params, invalid, err := parse(cType)
+	if err != nil || !strings.Contains(cType, "*") {
+		return mType, params, invalid, err
 	}
 
 	// mediatype.Parse returns a nil map (and nil error) when the media type is unparseable,
@@ -92,9 +115,36 @@ func ParseMediaType(ctype string) (string, map[string]string, []string, error) {
 	}
 
 	// overrides any partial value the standard library kept from later continuation sections
-	maps.Copy(params, decodeExtendedParams(ctype))
+	maps.Copy(params, decodeExtendedParams(cType))
 
-	return mtype, params, invalid, nil
+	return mType, params, invalid, nil
+}
+
+// parseStrict parses a media type with the standard library. If that is not possible then its parameters are
+// ignored, rather than returning an error for which the whole message would be rejected.
+func parseStrict(cType string) (string, map[string]string, []string, error) {
+	mType, params, err := mime.ParseMediaType(cType)
+	if err != nil {
+		return parseWithoutParams(cType)
+	}
+
+	return mType, params, nil, nil
+}
+
+// parseWithoutParams parses only what is before the first semicolon of a media type. A multipart type is given
+// as application/octet-stream, as enmime rejects a message with a multipart type which has no boundary.
+func parseWithoutParams(cType string) (string, map[string]string, []string, error) {
+	base, _, _ := strings.Cut(cType, ";")
+	if len(base) > maxTolerantLength {
+		return "application/octet-stream", map[string]string{}, nil, nil
+	}
+
+	mType, params, invalid, err := mediatype.Parse(base)
+	if strings.HasPrefix(strings.ToLower(mType), "multipart/") {
+		mType = "application/octet-stream"
+	}
+
+	return mType, params, invalid, err
 }
 
 // segment is a single RFC 2231 parameter section, eg: name*0*=iso-8859-1”abc
@@ -106,10 +156,10 @@ type segment struct {
 
 // decodeExtendedParams returns the decoded values of all RFC 2231 extended parameters in a
 // header value. Parameters that cannot be decoded are omitted.
-func decodeExtendedParams(ctype string) map[string]string {
+func decodeExtendedParams(cType string) map[string]string {
 	groups := make(map[string][]segment)
 
-	for _, part := range splitParams(ctype) {
+	for _, part := range splitParams(cType) {
 		key, val, ok := strings.Cut(part, "=")
 		if !ok {
 			continue
