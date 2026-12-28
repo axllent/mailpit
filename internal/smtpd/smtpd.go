@@ -193,6 +193,9 @@ type Server struct {
 	Protocol                 string      // Default tcp, supports unix
 	SocketPerm               fs.FileMode // if using Unix socket, socket permissions
 
+	initLimits   sync.Once
+	limiter      *connlimit.Limiter
+	perAddress   *connlimit.PerAddress
 	inShutdown   atomic.Int32 // server was closed or shutdown
 	openSessions atomic.Int32 // count of open sessions
 	mu           sync.Mutex
@@ -263,12 +266,20 @@ func (srv *Server) reverseLookup(ip string) string {
 // Microsoft's outbound mail servers) abort the handshake when it does, then deliver the message without TLS (#785).
 // See https://github.com/golang/go/issues/70232. Set TLSConfig.SessionTicketsDisabled to false to send them.
 func (srv *Server) ConfigureTLS(certFile string, keyFile string) error {
-	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	cfg, err := loadTLSConfig(certFile, keyFile)
 	if err != nil {
 		return err
 	}
-	srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, SessionTicketsDisabled: true} // #nosec
+	srv.TLSConfig = cfg
 	return nil
+}
+
+func loadTLSConfig(certFile, keyFile string) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, err
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, SessionTicketsDisabled: true}, nil
 }
 
 // // ConfigureTLSWithPassphrase creates a TLS configuration from a certificate,
@@ -351,12 +362,19 @@ func (srv *Server) ListenAndServe() error {
 	return srv.Serve(ln)
 }
 
+func (srv *Server) serveBoth(smtp, smtps net.Listener) error {
+	results := make(chan error, 2)
+	go func() { results <- srv.Serve(smtp) }()
+	go func() { results <- srv.Serve(smtps) }()
+
+	err := <-results
+	_ = srv.Close()
+	<-results
+	return err
+}
+
 // Serve creates a new SMTP session after a network connection is established.
 func (srv *Server) Serve(ln net.Listener) error {
-	if srv.inShutdown.Load() != 0 {
-		return ErrServerClosed
-	}
-
 	defer func() { _ = ln.Close() }()
 
 	// Close and Shutdown close the listener, as Accept would otherwise wait for one more connection
@@ -366,17 +384,19 @@ func (srv *Server) Serve(ln net.Listener) error {
 	defer srv.trackListener(&ln, false)
 
 	// Set before any session starts, as sessions share the server and run concurrently.
-	if srv.MaxRecipients == 0 {
-		srv.MaxRecipients = 100
-	}
+	srv.initLimits.Do(func() {
+		if srv.MaxRecipients == 0 {
+			srv.MaxRecipients = 100
+		}
 
-	// Without a maximum size a message has no limit, and neither does what is held for it.
-	if srv.receiving == nil && srv.MaxSize > 0 {
-		srv.receiving = newReceiveLimit(max(defaultReceiveBytes, 10*int64(srv.MaxSize)))
-	}
+		// Without a maximum size a message has no limit, and neither does what is held for it.
+		if srv.receiving == nil && srv.MaxSize > 0 {
+			srv.receiving = newReceiveLimit(max(defaultReceiveBytes, 10*int64(srv.MaxSize)))
+		}
 
-	limiter := connlimit.New("smtpd", maxConnections)
-	perAddress := connlimit.NewPerAddress("smtpd", maxConnectionsPerAddress)
+		srv.limiter = connlimit.New("smtpd", maxConnections)
+		srv.perAddress = connlimit.NewPerAddress("smtpd", maxConnectionsPerAddress)
+	})
 
 	var backoff connlimit.Backoff
 
@@ -408,13 +428,13 @@ func (srv *Server) Serve(ln net.Listener) error {
 		}
 		backoff.Reset()
 
-		releaseAddress, ok := perAddress.TryAcquire(conn.RemoteAddr())
+		releaseAddress, ok := srv.perAddress.TryAcquire(conn.RemoteAddr())
 		if !ok {
 			connlimit.Refuse(conn, "421 4.7.0 Too many connections from your address, please try again later\r\n")
 			continue
 		}
 
-		if !limiter.TryAcquire() {
+		if !srv.limiter.TryAcquire() {
 			releaseAddress()
 			connlimit.Refuse(conn, "421 4.3.2 Too many connections, please try again later\r\n")
 			continue
@@ -423,7 +443,7 @@ func (srv *Server) Serve(ln net.Listener) error {
 		session := srv.newSession(conn)
 		srv.openSessions.Add(1)
 		go func() {
-			defer limiter.Release()
+			defer srv.limiter.Release()
 			defer releaseAddress()
 			session.serve()
 		}()
@@ -1003,7 +1023,7 @@ loop:
 			}
 
 			// Handle case where TLS is requested but not configured (and therefore not listed as a service extension).
-			if s.srv.TLSConfig == nil {
+			if s.srv.TLSConfig == nil && !s.tls {
 				s.writef("502 5.5.1 Command not implemented")
 				break
 			}

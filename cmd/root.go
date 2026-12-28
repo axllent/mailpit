@@ -31,6 +31,14 @@ It acts as an SMTP server, and provides a web interface to view all captured ema
 Documentation:
   https://github.com/axllent/mailpit
   https://mailpit.axllent.org/docs/`,
+	PreRun: func(cmd *cobra.Command, _ []string) {
+		if cmd.Flags().Changed("smtp") || cmd.Flags().Changed("smtps") {
+			return
+		}
+		if _, set := os.LookupEnv("MP_SMTPS_BIND_ADDR"); !set && config.SMTP.Listen == "" {
+			config.SMTP.Listen = "[::]:1025"
+		}
+	},
 	Run: func(_ *cobra.Command, _ []string) {
 		if err := config.VerifyConfig(); err != nil {
 			logger.Log().Fatal(err.Error())
@@ -116,13 +124,16 @@ func init() {
 	rootCmd.Flags().BoolVar(&config.SendAPIAuthAcceptAny, "send-api-auth-accept-any", config.SendAPIAuthAcceptAny, "Accept any username and password for the Send API endpoint, including none")
 
 	// SMTP server
-	rootCmd.Flags().StringVarP(&config.SMTPListen, "smtp", "s", config.SMTPListen, "SMTP bind interface and port")
+	rootCmd.Flags().StringVarP(&config.SMTP.Listen, "smtp", "s", config.SMTP.Listen, "SMTP bind interface and port (defaults to [::]:1025 when neither listener is set)")
+	rootCmd.Flags().StringVar(&config.SMTPS.Listen, "smtps", config.SMTPS.Listen, "SMTP bind interface and port for implicit TLS")
 	rootCmd.Flags().StringVar(&config.SMTPAuthFile, "smtp-auth-file", config.SMTPAuthFile, "A password file for SMTP authentication")
 	rootCmd.Flags().BoolVar(&config.SMTPAuthAcceptAny, "smtp-auth-accept-any", config.SMTPAuthAcceptAny, "Accept any SMTP username and password, including none")
-	rootCmd.Flags().StringVar(&config.SMTPTLSCert, "smtp-tls-cert", config.SMTPTLSCert, "TLS certificate for SMTP (STARTTLS) - requires smtp-tls-key")
-	rootCmd.Flags().StringVar(&config.SMTPTLSKey, "smtp-tls-key", config.SMTPTLSKey, "TLS key for SMTP (STARTTLS) - requires smtp-tls-cert")
+	rootCmd.Flags().StringVar(&config.SMTP.TLSCert, "smtp-tls-cert", config.SMTP.TLSCert, "STARTTLS certificate, also used for SMTPS unless overridden")
+	rootCmd.Flags().StringVar(&config.SMTP.TLSKey, "smtp-tls-key", config.SMTP.TLSKey, "STARTTLS key, also used for SMTPS unless overridden")
+	rootCmd.Flags().StringVar(&config.SMTPS.TLSCert, "smtps-tls-cert", config.SMTPS.TLSCert, "Certificate for implicit TLS (requires --smtps-tls-key)")
+	rootCmd.Flags().StringVar(&config.SMTPS.TLSKey, "smtps-tls-key", config.SMTPS.TLSKey, "Key for implicit TLS (requires --smtps-tls-cert)")
 	rootCmd.Flags().BoolVar(&config.SMTPRequireSTARTTLS, "smtp-require-starttls", config.SMTPRequireSTARTTLS, "Require SMTP client use STARTTLS")
-	rootCmd.Flags().BoolVar(&config.SMTPRequireTLS, "smtp-require-tls", config.SMTPRequireTLS, "Require client use SSL/TLS")
+	rootCmd.Flags().BoolVar(&config.SMTPRequireTLS, "smtp-require-tls", config.SMTPRequireTLS, "Use implicit TLS on the SMTP address (legacy, use --smtps)")
 	rootCmd.Flags().BoolVar(&config.SMTPTLSSessionTickets, "smtp-tls-session-tickets", config.SMTPTLSSessionTickets, "Send TLS session tickets to SMTP clients (TLS session resumption)")
 	rootCmd.Flags().BoolVar(&config.SMTPAuthAllowInsecure, "smtp-auth-allow-insecure", config.SMTPAuthAllowInsecure, "Allow insecure PLAIN & LOGIN SMTP authentication")
 	rootCmd.Flags().BoolVar(&config.SMTPStrictRFCHeaders, "smtp-strict-rfc-headers", config.SMTPStrictRFCHeaders, "Return SMTP error for non-RFC 5322 message headers (eg: bare <LF>)")
@@ -255,16 +266,17 @@ func initConfigFromEnv() {
 	}
 
 	// SMTP server
-	if len(os.Getenv("MP_SMTP_BIND_ADDR")) > 0 {
-		config.SMTPListen = os.Getenv("MP_SMTP_BIND_ADDR")
-	}
+	config.SMTP.Listen = os.Getenv("MP_SMTP_BIND_ADDR")
+	config.SMTPS.Listen = os.Getenv("MP_SMTPS_BIND_ADDR")
 	config.SMTPAuthFile = os.Getenv("MP_SMTP_AUTH_FILE")
 	setAuthFromEnv("MP_SMTP_AUTH", auth.SetSMTPAuth)
 	if getEnabledFromEnv("MP_SMTP_AUTH_ACCEPT_ANY") {
 		config.SMTPAuthAcceptAny = true
 	}
-	config.SMTPTLSCert = os.Getenv("MP_SMTP_TLS_CERT")
-	config.SMTPTLSKey = os.Getenv("MP_SMTP_TLS_KEY")
+	config.SMTP.TLSCert = os.Getenv("MP_SMTP_TLS_CERT")
+	config.SMTP.TLSKey = os.Getenv("MP_SMTP_TLS_KEY")
+	config.SMTPS.TLSCert = os.Getenv("MP_SMTPS_TLS_CERT")
+	config.SMTPS.TLSKey = os.Getenv("MP_SMTPS_TLS_KEY")
 	if getEnabledFromEnv("MP_SMTP_REQUIRE_STARTTLS") {
 		config.SMTPRequireSTARTTLS = true
 	}

@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/axllent/mailpit/config"
+	"github.com/spf13/cobra"
 )
 
 // resetEnvState restores the globals touched by these tests.
@@ -14,6 +16,38 @@ func resetEnvState(t *testing.T) {
 	t.Cleanup(func() {
 		config.MaxMessageSize, config.EnvErrors = origSize, origErrs
 	})
+}
+
+func TestSMTPBindAddressDefaults(t *testing.T) {
+	origSMTP, origSMTPS := config.SMTP, config.SMTPS
+	t.Cleanup(func() { config.SMTP, config.SMTPS = origSMTP, origSMTPS })
+	t.Setenv("MP_SMTPS_BIND_ADDR", "")
+	if err := os.Unsetenv("MP_SMTPS_BIND_ADDR"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args        []string
+		smtp, smtps string
+	}{
+		{nil, "[::]:1025", ""},
+		{[]string{"--smtp="}, "", ""},
+		{[]string{"--smtps="}, "", ""},
+		{[]string{"--smtps=:1465"}, "", ":1465"},
+		{[]string{"--smtp=", "--smtps=:1465"}, "", ":1465"},
+		{[]string{"-s", ":1025", "--smtps="}, ":1025", ""},
+		{[]string{"-s", ":1025", "--smtps=:1465"}, ":1025", ":1465"},
+	} {
+		cmd := &cobra.Command{}
+		cmd.Flags().StringVarP(&config.SMTP.Listen, "smtp", "s", "", "")
+		cmd.Flags().StringVar(&config.SMTPS.Listen, "smtps", "", "")
+		if err := cmd.ParseFlags(tc.args); err != nil {
+			t.Fatal(err)
+		}
+		rootCmd.PreRun(cmd, nil)
+		if config.SMTP.Listen != tc.smtp || config.SMTPS.Listen != tc.smtps {
+			t.Errorf("%v: got SMTP %q, SMTPS %q", tc.args, config.SMTP.Listen, config.SMTPS.Listen)
+		}
+	}
 }
 
 func TestSetIntFromEnv(t *testing.T) {

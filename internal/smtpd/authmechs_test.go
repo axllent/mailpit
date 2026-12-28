@@ -29,11 +29,9 @@ func TestPlainAuthOnlyInsideTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origCert, origKey, origAny, origInsecure, origSTARTTLS, origCreds := config.SMTPTLSCert, config.SMTPTLSKey,
-		config.SMTPAuthAcceptAny, config.SMTPAuthAllowInsecure, config.SMTPRequireSTARTTLS, auth.SMTPCredentials
+	origAny, origInsecure, origSTARTTLS, origCreds := config.SMTPAuthAcceptAny, config.SMTPAuthAllowInsecure, config.SMTPRequireSTARTTLS, auth.SMTPCredentials
 	t.Cleanup(func() {
-		config.SMTPTLSCert, config.SMTPTLSKey, config.SMTPAuthAcceptAny, config.SMTPAuthAllowInsecure,
-			config.SMTPRequireSTARTTLS, auth.SMTPCredentials = origCert, origKey, origAny, origInsecure, origSTARTTLS, origCreds
+		config.SMTPAuthAcceptAny, config.SMTPAuthAllowInsecure, config.SMTPRequireSTARTTLS, auth.SMTPCredentials = origAny, origInsecure, origSTARTTLS, origCreds
 	})
 
 	plain := "AUTH PLAIN " + base64.StdEncoding.EncodeToString([]byte("\x00user\x00pass"))
@@ -68,7 +66,7 @@ func TestPlainAuthOnlyInsideTLS(t *testing.T) {
 		{name: "control: password file", credentials: "user:pass", requireSTARTTLS: true, beforeReply: "530"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config.SMTPTLSCert, config.SMTPTLSKey = certFile, keyFile
+			smtp := config.SMTPListener{Listen: "127.0.0.1:0", TLSCert: certFile, TLSKey: keyFile}
 			config.SMTPAuthAcceptAny, config.SMTPAuthAllowInsecure, config.SMTPRequireSTARTTLS = tc.acceptAny, tc.insecure, tc.requireSTARTTLS
 			auth.SMTPCredentials = nil
 			if tc.credentials != "" {
@@ -77,7 +75,7 @@ func TestPlainAuthOnlyInsideTLS(t *testing.T) {
 				}
 			}
 
-			srv, err := newServer("127.0.0.1:0", func(net.Addr, string, []string, []byte, *string) (string, error) { return "id", nil }, authHandler)
+			srv, err := newServer(smtp, func(net.Addr, string, []string, []byte, *string) (string, error) { return "id", nil }, authHandler)
 			if err != nil {
 				t.Fatal(err)
 			}

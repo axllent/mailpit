@@ -34,8 +34,7 @@ var (
 		CurrentVersion: Version,
 	}
 
-	// SMTPListen to listen on <interface>:<port>
-	SMTPListen = "[::]:1025"
+	SMTP, SMTPS SMTPListener
 
 	// HTTPListen to listen on <interface>:<port>
 	HTTPListen = "[::]:8025"
@@ -99,12 +98,6 @@ var (
 
 	// SendAPIAuthAcceptAny accepts any username/password for the send API endpoint, including none
 	SendAPIAuthAcceptAny bool
-
-	// SMTPTLSCert file
-	SMTPTLSCert string
-
-	// SMTPTLSKey file
-	SMTPTLSKey string
 
 	// SMTPRequireSTARTTLS to enforce the use of STARTTLS
 	// The only allowed commands are NOOP, EHLO, STARTTLS and QUIT (as specified in RFC 3207) until
@@ -343,10 +336,11 @@ func VerifyConfig() error {
 		logger.Log().Infof("[db] using tenant \"%s\"", TenantID)
 	}
 
-	re := regexp.MustCompile(`.*:\d+$`)
-	if _, _, isSocket := tools.UnixSocket(SMTPListen); !isSocket && !re.MatchString(SMTPListen) {
-		return errors.New("[smtp] bind should be in the format of <ip>:<port>")
+	if err := configureSMTPListeners(); err != nil {
+		return err
 	}
+
+	re := regexp.MustCompile(`.*:\d+$`)
 	if _, _, isSocket := tools.UnixSocket(HTTPListen); !isSocket && !re.MatchString(HTTPListen) {
 		return errors.New("[ui] HTTP bind should be in the format of <ip>:<port>")
 	}
@@ -444,42 +438,8 @@ func VerifyConfig() error {
 	}
 
 	// SMTP server
-	if SMTPTLSCert != "" && SMTPTLSKey == "" || SMTPTLSCert == "" && SMTPTLSKey != "" {
-		return errors.New("[smtp] you must provide both an SMTP TLS certificate and a key")
-	}
-
-	if SMTPTLSCert != "" {
-		if strings.HasPrefix(SMTPTLSCert, "sans:") {
-			// generate a self-signed certificate
-			SMTPTLSCert = snakeoil.Public(SMTPTLSCert)
-		} else {
-			SMTPTLSCert = filepath.Clean(SMTPTLSCert)
-		}
-
-		if strings.HasPrefix(SMTPTLSKey, "sans:") {
-			// generate a self-signed key
-			SMTPTLSKey = snakeoil.Private(SMTPTLSKey)
-		} else {
-			SMTPTLSKey = filepath.Clean(SMTPTLSKey)
-		}
-
-		if !isFile(SMTPTLSCert) {
-			return fmt.Errorf("[smtp] TLS certificate not found or readable: %s", SMTPTLSCert)
-		}
-
-		if !isFile(SMTPTLSKey) {
-			return fmt.Errorf("[smtp] TLS key not found or readable: %s", SMTPTLSKey)
-		}
-	} else if SMTPRequireTLS {
-		return errors.New("[smtp] TLS cannot be required without an SMTP TLS certificate and key")
-	} else if SMTPRequireSTARTTLS {
-		return errors.New("[smtp] STARTTLS cannot be required without an SMTP TLS certificate and key")
-	}
-	if SMTPRequireSTARTTLS && SMTPAuthAllowInsecure || SMTPRequireTLS && SMTPAuthAllowInsecure {
-		return errors.New("[smtp] TLS cannot be required with --smtp-auth-allow-insecure")
-	}
-	if SMTPRequireSTARTTLS && SMTPRequireTLS {
-		return errors.New("[smtp] TLS & STARTTLS cannot be required together")
+	if err := resolveSMTPTLS(); err != nil {
+		return err
 	}
 
 	if SMTPAuthFile != "" {
@@ -498,7 +458,7 @@ func VerifyConfig() error {
 			return fmt.Errorf("[smtp] invalid password file %s: %w", SMTPAuthFile, err)
 		}
 
-		if !SMTPAuthAllowInsecure {
+		if SMTP.Listen != "" && !SMTPAuthAllowInsecure {
 			// https://www.rfc-editor.org/rfc/rfc4954
 			// A server implementation MUST implement a configuration in which
 			// it does NOT permit any plaintext password mechanisms, unless either
@@ -515,7 +475,7 @@ func VerifyConfig() error {
 		return errors.New("[smtp] authentication cannot use both credentials and --smtp-auth-accept-any")
 	}
 
-	if SMTPTLSCert == "" && (auth.SMTPCredentials != nil || SMTPAuthAcceptAny) && !SMTPAuthAllowInsecure {
+	if SMTP.Listen != "" && SMTP.TLSCert == "" && (auth.SMTPCredentials != nil || SMTPAuthAcceptAny) && !SMTPAuthAllowInsecure {
 		return errors.New("[smtp] authentication requires STARTTLS or TLS encryption, run with `--smtp-auth-allow-insecure` to allow insecure authentication")
 	}
 

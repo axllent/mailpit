@@ -4,9 +4,11 @@ package smtpd
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/mail"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -293,7 +295,7 @@ func Listen() error {
 		}
 	}
 
-	return listenAndServe(config.SMTPListen, mailHandler, authHandler)
+	return listenAndServe(config.SMTP, config.SMTPS, mailHandler, authHandler)
 }
 
 // Translate the smtpd verb from READ/WRITE
@@ -305,37 +307,30 @@ func verbLogTranslator(verb string) string {
 	return "response"
 }
 
-func listenAndServe(addr string, handler MsgIDHandler, authHandler AuthHandler) error {
-
-	socketAddr, perm, isSocket := tools.UnixSocket(addr)
-
+func listenAndServe(smtp, smtps config.SMTPListener, handler MsgIDHandler, authHandler AuthHandler) error {
 	Debug = true // to enable Mailpit logging
-	srv, err := newServer(addr, handler, authHandler)
+	srv, err := newServer(smtp, handler, authHandler)
 	if err != nil {
 		return err
 	}
 
-	if isSocket {
-		srv.Addr = socketAddr
-		srv.Protocol = "unix"
-		srv.SocketPerm = perm
-
-		if err := tools.PrepareSocket(srv.Addr); err != nil {
-			storage.Close()
-			return err
+	var implicitTLS *tls.Config
+	if smtps.Listen != "" {
+		implicitTLS, err = loadTLSConfig(smtps.TLSCert, smtps.TLSKey)
+		if err != nil {
+			return fmt.Errorf("[smtps] loading TLS certificate: %w", err)
 		}
+		implicitTLS.SessionTicketsDisabled = !config.SMTPTLSSessionTickets
+	}
 
-		// delete the Unix socket file on exit
-		storage.AddTempFile(srv.Addr)
-
-		logger.Log().Infof("[smtpd] starting on %s", config.SMTPListen)
-	} else {
+	plain, implicit, err := bindSMTPListeners(smtp.Listen, smtps.Listen, implicitTLS)
+	if err != nil {
+		return err
+	}
+	if plain != nil {
 		smtpType := "no encryption"
-
-		if config.SMTPTLSCert != "" {
-			if config.SMTPRequireTLS {
-				smtpType = "SSL/TLS required"
-			} else if config.SMTPRequireSTARTTLS {
+		if smtp.TLSCert != "" {
+			if config.SMTPRequireSTARTTLS {
 				smtpType = "STARTTLS required"
 			} else {
 				smtpType = "STARTTLS optional"
@@ -344,21 +339,28 @@ func listenAndServe(addr string, handler MsgIDHandler, authHandler AuthHandler) 
 				}
 			}
 		}
-
-		logger.Log().Infof("[smtpd] starting on %s (%s)", config.SMTPListen, smtpType)
+		logger.Log().Infof("[smtpd] starting on %s (%s)", plain.Addr(), smtpType)
+		if implicit == nil {
+			return srv.Serve(plain)
+		}
 	}
-
-	return srv.ListenAndServe()
+	logger.Log().Infof("[smtpd] starting on %s (implicit TLS)", implicit.Addr())
+	if plain == nil {
+		return srv.Serve(implicit)
+	}
+	return srv.serveBoth(plain, implicit)
 }
 
 // newServer returns the SMTP server as the configuration has it.
-func newServer(addr string, handler MsgIDHandler, authHandler AuthHandler) (*Server, error) {
+func newServer(smtp config.SMTPListener, handler MsgIDHandler, authHandler AuthHandler) (*Server, error) {
+	hostname, _ := os.Hostname()
 	srv := &Server{
-		Addr:                     addr,
+		Addr:                     smtp.Listen,
 		MsgIDHandler:             handler,
 		HandlerRcpt:              handlerRcpt,
 		AppName:                  "Mailpit",
-		Hostname:                 "",
+		Hostname:                 hostname,
+		Timeout:                  5 * time.Minute,
 		AuthHandler:              nil,
 		AuthRequired:             false,
 		MaxRecipients:            config.SMTPMaxRecipients,
@@ -406,10 +408,9 @@ func newServer(addr string, handler MsgIDHandler, authHandler AuthHandler) (*Ser
 		srv.AuthHandler = authHandlerAny
 	}
 
-	if config.SMTPTLSCert != "" {
+	if smtp.TLSCert != "" {
 		srv.TLSRequired = config.SMTPRequireSTARTTLS
-		srv.TLSListener = config.SMTPRequireTLS // if true overrules srv.TLSRequired
-		if err := srv.ConfigureTLS(config.SMTPTLSCert, config.SMTPTLSKey); err != nil {
+		if err := srv.ConfigureTLS(smtp.TLSCert, smtp.TLSKey); err != nil {
 			return nil, err
 		}
 		// ConfigureTLS disables session tickets, see there for why
@@ -419,6 +420,89 @@ func newServer(addr string, handler MsgIDHandler, authHandler AuthHandler) (*Ser
 	}
 
 	return srv, nil
+}
+
+func bindSMTPListeners(smtpAddr, smtpsAddr string, implicitTLS *tls.Config) (net.Listener, net.Listener, error) {
+	if smtpAddr == "" && smtpsAddr == "" {
+		return nil, nil, errors.New("[smtpd] no SMTP or SMTPS address configured")
+	}
+	if smtpsAddr != "" && implicitTLS == nil {
+		return nil, nil, errors.New("[smtpd] SMTPS requires a TLS configuration")
+	}
+
+	type endpoint struct {
+		addr, mode string
+		ln         net.Listener
+	}
+	smtp := &endpoint{addr: smtpAddr, mode: "SMTP"}
+	smtps := &endpoint{addr: smtpsAddr, mode: "implicit TLS"}
+	first, second := smtp, smtps
+	_, _, smtpUnix := tools.UnixSocket(smtpAddr)
+	_, smtpPort, _ := net.SplitHostPort(smtpAddr)
+	_, smtpsPort, _ := net.SplitHostPort(smtpsAddr)
+	if (smtpUnix && smtpsPort != "") ||
+		(smtpPort != "" && strings.Trim(smtpPort, "0") == "" && strings.Trim(smtpsPort, "0") != "") {
+		first, second = smtps, smtp
+	}
+
+	var socket os.FileInfo
+	for _, ep := range []*endpoint{first, second} {
+		if ep.addr == "" {
+			continue
+		}
+		ln, err := bindSMTP(ep.addr)
+		if err != nil {
+			if first.ln != nil {
+				rollbackSMTP(first.ln, socket)
+			}
+			return nil, nil, fmt.Errorf("[smtpd] starting %s listener: %w", ep.mode, err)
+		}
+		ep.ln = ln
+		if ep == first && second.addr != "" && ln.Addr().Network() == "unix" {
+			socket, _ = os.Lstat(ln.Addr().String())
+		}
+	}
+	for _, ln := range []net.Listener{smtp.ln, smtps.ln} {
+		if ln != nil && ln.Addr().Network() == "unix" {
+			storage.AddTempFile(ln.Addr().String())
+		}
+	}
+	if smtps.ln != nil {
+		smtps.ln = tls.NewListener(smtps.ln, implicitTLS)
+	}
+	return smtp.ln, smtps.ln, nil
+}
+
+func bindSMTP(addr string) (net.Listener, error) {
+	path, perm, socket := tools.UnixSocket(addr)
+	if !socket {
+		return net.Listen("tcp", addr)
+	}
+	if err := tools.PrepareSocket(path); err != nil {
+		return nil, err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, perm); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+func rollbackSMTP(ln net.Listener, socket os.FileInfo) {
+	if unix, ok := ln.(*net.UnixListener); ok {
+		unix.SetUnlinkOnClose(false)
+	}
+	_ = ln.Close()
+	if socket != nil && socket.Mode()&os.ModeSocket != 0 {
+		path := ln.Addr().String()
+		if current, err := os.Lstat(path); err == nil && os.SameFile(socket, current) {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 func cleanIP(i net.Addr) string {
