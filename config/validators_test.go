@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -111,6 +113,57 @@ func checkValidateResult(t *testing.T, err error, wantErr, returnPath, wantRetur
 	}
 	if err == nil || !strings.Contains(err.Error(), wantErr) {
 		t.Fatalf("error = %v, want error containing %q", err, wantErr)
+	}
+}
+
+func TestParseRelayAndForwardConfig(t *testing.T) {
+	const common = "# a comment\nhost: localhost\nport: 25\nstarttls: false\ntls: false\nallow-insecure: false\nauth: plain\n" +
+		"username: user\npassword: pass\nsecret: secret\nreturn-path: a@example.com\noverride-from: b@example.com\n" +
+		"subject-prefix: '[TEST]'\nforward-smtp-errors: true\n"
+
+	tests := []struct {
+		name    string
+		parse   func(string) error
+		yaml    string
+		wantErr string // the whole message
+	}{
+		{"relay all keys", parseRelayConfig, common + "allowed-recipients: a\nblocked-recipients: b\npreserve-message-ids: true\n", ""},
+		{"relay unknown key", parseRelayConfig, "host: localhost\nallowed-recipient: a\n", "[relay] [2:1] unknown key"},
+		{"relay password read as a key", parseRelayConfig, "{host: localhost, password: hunter,2secret}\n", "[relay] [1:36] unknown key"},
+		{"relay removed key", parseRelayConfig, "host: localhost\nrecipient-allowlist: a\n", "[relay] 'recipient-allowlist' is no longer supported, use 'allowed-recipients' instead"},
+		{"relay duplicate key", parseRelayConfig, "host: localhost\nhost: localhost\n", `[relay] [2:1] invalid YAML`},
+		{"relay wrong type", parseRelayConfig, "password: pass\nport: abc\n", "[relay] [2:7] cannot unmarshal string into Go struct field SMTPRelayConfigStruct.Port of type int"},
+		{"relay password read as an alias", parseRelayConfig, "host: localhost\npassword: *pass\n", "[relay] [2:12] invalid YAML"},
+		{"relay error without a position", parseRelayConfig, "password: {<<: *pass}\n", "[relay] invalid YAML"},
+		{"relay only comments", parseRelayConfig, "# host: localhost\n", "[relay] host not set"},
+		{"forward all keys", parseForwardConfig, common + "to: c@example.com\n", ""},
+		{"forward unknown key", parseForwardConfig, "host: localhost\nretrun-path: a@example.com\n", "[forward] [2:1] unknown key"},
+		{"forward password read as a key", parseForwardConfig, "{host: localhost, password: hunter,2secret}\n", "[forward] [1:36] unknown key"},
+		{"forward duplicate key", parseForwardConfig, "host: localhost\nhost: localhost\n", `[forward] [2:1] invalid YAML`},
+		{"forward only comments", parseForwardConfig, "# host: localhost\n", "[forward] host not set"},
+	}
+
+	origRelay, origForward := SMTPRelayConfig, SMTPForwardConfig
+	t.Cleanup(func() {
+		SMTPRelayConfig, SMTPForwardConfig = origRelay, origForward
+	})
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			SMTPRelayConfig, SMTPForwardConfig = SMTPRelayConfigStruct{}, SMTPForwardConfigStruct{}
+			file := filepath.Join(t.TempDir(), "config.yml")
+			if err := os.WriteFile(file, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			got := ""
+			if err := tc.parse(file); err != nil {
+				got = err.Error()
+			}
+			if got != tc.wantErr {
+				t.Errorf("error = %q, want %q", got, tc.wantErr)
+			}
+		})
 	}
 }
 

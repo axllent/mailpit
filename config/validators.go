@@ -64,6 +64,22 @@ func parseMaxAge() error {
 	return nil
 }
 
+// yamlError describes a YAML parser error without any text of the file, as this can hold a password. The parser quotes
+// the lines around an error, and some of its messages repeat a part of the file.
+func yamlError(name string, err error) error {
+	switch e := err.(type) {
+	case *yaml.TypeError:
+		// only names the setting and the types
+		return fmt.Errorf("[%s] %s", name, yaml.FormatError(e, false, false))
+	case *yaml.UnknownFieldError:
+		return fmt.Errorf("[%s] %s", name, yaml.FormatErrorWithToken("unknown key", e.GetToken(), false, false))
+	case yaml.Error:
+		return fmt.Errorf("[%s] %s", name, yaml.FormatErrorWithToken("invalid YAML", e.GetToken(), false, false))
+	default:
+		return fmt.Errorf("[%s] invalid YAML", name)
+	}
+}
+
 // Parse the SMTPRelayConfigFile (if set)
 func parseRelayConfig(c string) error {
 	if c == "" {
@@ -81,19 +97,20 @@ func parseRelayConfig(c string) error {
 		return err
 	}
 
-	if err := yaml.Unmarshal(data, &SMTPRelayConfig); err != nil {
-		return err
-	}
-
-	// Removed keys are refused rather than ignored, as the YAML parser silently skips keys it does not know, which
-	// for recipient-allowlist would lift the restriction on who messages can be released to.
+	// The removed recipient-allowlist is checked first, to name the key which replaced it.
 	var keys map[string]any
 	if err := yaml.Unmarshal(data, &keys); err != nil {
-		return err
+		return yamlError("relay", err)
 	}
 
 	if _, ok := keys["recipient-allowlist"]; ok {
 		return errors.New("[relay] 'recipient-allowlist' is no longer supported, use 'allowed-recipients' instead")
+	}
+
+	// Unknown keys are refused rather than ignored, as a misspelled allowed-recipients would lift the restriction on
+	// who messages can be released to.
+	if err := yaml.UnmarshalWithOptions(data, &SMTPRelayConfig, yaml.DisallowUnknownField()); err != nil {
+		return yamlError("relay", err)
 	}
 
 	if SMTPRelayConfig.Host == "" {
@@ -210,8 +227,8 @@ func parseForwardConfig(c string) error {
 		return err
 	}
 
-	if err := yaml.Unmarshal(data, &SMTPForwardConfig); err != nil {
-		return err
+	if err := yaml.UnmarshalWithOptions(data, &SMTPForwardConfig, yaml.DisallowUnknownField()); err != nil {
+		return yamlError("forward", err)
 	}
 
 	if SMTPForwardConfig.Host == "" {
