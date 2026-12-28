@@ -130,6 +130,8 @@ func TestParseRelayAndForwardConfig(t *testing.T) {
 		{"relay all keys", parseRelayConfig, common + "allowed-recipients: a\nblocked-recipients: b\npreserve-message-ids: true\n", ""},
 		{"relay unknown key", parseRelayConfig, "host: localhost\nallowed-recipient: a\n", "[relay] [2:1] unknown key"},
 		{"relay password read as a key", parseRelayConfig, "{host: localhost, password: hunter,2secret}\n", "[relay] [1:36] unknown key"},
+		{"relay compiled allowlist", parseRelayConfig, "host: localhost\nallowedrecipientsregexp: '.*'\n", "[relay] [2:1] unknown key"},
+		{"relay compiled blocklist", parseRelayConfig, "host: localhost\nblockedrecipientsregexp: '.*'\n", "[relay] [2:1] unknown key"},
 		{"relay removed key", parseRelayConfig, "host: localhost\nrecipient-allowlist: a\n", "[relay] 'recipient-allowlist' is no longer supported, use 'allowed-recipients' instead"},
 		{"relay duplicate key", parseRelayConfig, "host: localhost\nhost: localhost\n", `[relay] [2:1] invalid YAML`},
 		{"relay wrong type", parseRelayConfig, "password: pass\nport: abc\n", "[relay] [2:7] cannot unmarshal string into Go struct field SMTPRelayConfigStruct.Port of type int"},
