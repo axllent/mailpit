@@ -546,17 +546,21 @@ func searchQueryBuilder(searchString, timezone string, needTerms bool) (*sqlf.St
 					where(`m.Created < ?`, timestamp)
 				}
 			}
-		} else if strings.HasPrefix(lw, "larger:") && sizeToBytes(cleanString(w[7:])) > 0 {
-			w = cleanString(w[7:])
-			size := sizeToBytes(w)
+		} else if strings.HasPrefix(lw, "larger:") {
+			size, ok := parseSize(cleanString(w[7:]))
+			if !ok {
+				return nil, fmt.Errorf("invalid size in \"%s\"", w) 			
+			}
 			if exclude {
 				where("m.Size < ?", size)
 			} else {
 				where("m.Size >= ?", size)
 			}
-		} else if strings.HasPrefix(lw, "smaller:") && sizeToBytes(cleanString(w[8:])) > 0 {
-			w = cleanString(w[8:])
-			size := sizeToBytes(w)
+		} else if strings.HasPrefix(lw, "smaller:") {
+			size, ok := parseSize(cleanString(w[8:]))
+			if !ok {
+				return nil, fmt.Errorf("invalid size in \"%s\"", w) 			
+			}
 			if exclude {
 				where("m.Size >= ?", size)
 			} else {
@@ -582,7 +586,7 @@ func searchQueryBuilder(searchString, timezone string, needTerms bool) (*sqlf.St
 // sizeRe matches a size such as 2kb, 4MB or 1.5m
 var sizeRe = regexp.MustCompile(`^(\d+)(\.\d+)?\s?([a-z]{1,2})?$`)
 
-// Simple function to return a size in bytes, eg 2kb, 4MB or 1.5m.
+// Simple function to return a size in bytes, eg 2kb, 4MB or 1.5m, or 0 if it is not a size.
 //
 // K, k, Kb, KB, kB and kb are treated as Kilobytes.
 // M, m, Mb, MB and mb are treated as Megabytes.
@@ -590,11 +594,18 @@ var sizeRe = regexp.MustCompile(`^(\d+)(\.\d+)?\s?([a-z]{1,2})?$`)
 // A size is at most math.MaxInt64, which is more than any message can be and the most a database can
 // compare with (a larger number made the search fail).
 func sizeToBytes(v string) uint64 {
-	v = strings.ToLower(v)
+	size, _ := parseSize(v)
+		
+	return size
+}
 
+// parseSize returns a size in bytes (see sizeToBytes) and whether v is a size at all, as a size of
+// 0 bytes is a size, and a search for it is not a search for the term. 
+func parseSize(v string) (uint64, bool) {
+	v = strings.ToLower(v)
 	m := sizeRe.FindAllStringSubmatch(v, -1)
 	if len(m) == 0 {
-		return 0
+		return 0, false
 	}
 
 	val := fmt.Sprintf("%s%s", m[0][1], m[0][2])
@@ -602,7 +613,7 @@ func sizeToBytes(v string) uint64 {
 
 	i, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
 	if err != nil && !errors.Is(err, strconv.ErrRange) {
-		return 0
+		return 0, false
 	}
 
 	switch unit {
@@ -612,13 +623,13 @@ func sizeToBytes(v string) uint64 {
 	case "m", "mb":
 		i *= 1024 * 1024
 	default:
-		return 0
+		return 0, false
 	}
 
 	// the float is converted only when it fits, as the result of converting one which does not is undefined
 	if i >= math.MaxInt64 {
-		return math.MaxInt64
+		return math.MaxInt64, true
 	}
 
-	return uint64(i)
+	return uint64(i), true
 }
