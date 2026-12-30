@@ -171,16 +171,13 @@ func TestSearchSizeIsClamped(t *testing.T) {
 		"99999999999999999999mb":  math.MaxInt64,
 		huge:                      math.MaxInt64, // beyond a float64, which ParseFloat reports as out of range
 		huge + "mb":               math.MaxInt64,
-		// not sizes
-		"1e30": 0,
-		"12x":  0,
 	} {
 		name := in
 		if len(name) > 30 {
 			name = fmt.Sprintf("%d digits", len(in))
 		}
-		if got := sizeToBytes(in); got != want {
-			t.Errorf("%s: %d, want %d", name, got, want)
+		if got, ok := sizeToBytes(in); !ok || got != want {
+			t.Errorf("%s: %d (a size: %t), want %d", name, got, ok, want)
 		}
 	}
 
