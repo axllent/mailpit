@@ -549,7 +549,7 @@ func searchQueryBuilder(searchString, timezone string, needTerms bool) (*sqlf.St
 		} else if strings.HasPrefix(lw, "larger:") {
 			size, ok := parseSize(cleanString(w[7:]))
 			if !ok {
-				return nil, fmt.Errorf("invalid size in \"%s\"", w) 			
+				return nil, fmt.Errorf("invalid size in \"%s\"", w)
 			}
 			if exclude {
 				where("m.Size < ?", size)
@@ -559,7 +559,7 @@ func searchQueryBuilder(searchString, timezone string, needTerms bool) (*sqlf.St
 		} else if strings.HasPrefix(lw, "smaller:") {
 			size, ok := parseSize(cleanString(w[8:]))
 			if !ok {
-				return nil, fmt.Errorf("invalid size in \"%s\"", w) 			
+				return nil, fmt.Errorf("invalid size in \"%s\"", w)
 			}
 			if exclude {
 				where("m.Size >= ?", size)
@@ -595,12 +595,12 @@ var sizeRe = regexp.MustCompile(`^(\d+)(\.\d+)?\s?([a-z]{1,2})?$`)
 // compare with (a larger number made the search fail).
 func sizeToBytes(v string) uint64 {
 	size, _ := parseSize(v)
-		
+
 	return size
 }
 
 // parseSize returns a size in bytes (see sizeToBytes) and whether v is a size at all, as a size of
-// 0 bytes is a size, and a search for it is not a search for the term. 
+// 0 bytes is a size, and a search for it is not a search for the term.
 func parseSize(v string) (uint64, bool) {
 	v = strings.ToLower(v)
 	m := sizeRe.FindAllStringSubmatch(v, -1)

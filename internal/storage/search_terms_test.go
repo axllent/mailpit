@@ -44,12 +44,12 @@ func TestSearchTermsAreNotDropped(t *testing.T) {
 		{name: "exploit: empty message ID excluded", query: "-message-id:", err: true},
 		{name: "control: a word", query: "common", left: 0},
 		{name: "exploit: only punctuation", query: ",", err: true},
-		{name: "control: larger than zero bytes", query: "larger:0", left:  0},
-		{name: "control: smaller than zero bytes", query: "smaller:0", left: 5}, 		
+		{name: "control: larger than zero bytes", query: "larger:0", left: 0},
+		{name: "control: smaller than zero bytes", query: "smaller:0", left: 5},
 		{name: "exploit: invalid larger size", query: "larger:abc", err: true},
 		{name: "exploit: unsupported smaller size unit", query: "smaller:1gb", err: true},
 		{name: "exploit: empty larger size", query: "larger:", err: true},
-		{name: "exploit: invalid size with a term", query: "bulk0000001 larger:xyz", err: true}, 		
+		{name: "exploit: invalid size with a term", query: "bulk0000001 larger:xyz", err: true},
 		{name: "exploit: invalid size excluded", query: "-smaller:xyz", err: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
