@@ -32,6 +32,10 @@ func TestSearchTermsAreNotDropped(t *testing.T) {
 		{name: "exploit: invalid after date", query: "after:2024-13-45", err: true},
 		{name: "control: valid date with a term", query: "bulk0000001 before:2100-01-01", left: 4},
 		{name: "exploit: invalid date with a term", query: "bulk0000001 before:yesterday", err: true},
+		{name: "exploit: empty before date with a term", query: "bulk0000001 before:", err: true},
+		{name: "exploit: empty after date with a term", query: "bulk0000001 after:", err: true},
+		{name: "exploit: empty date excluded with a term", query: "bulk0000001 -before:", err: true},
+		{name: "exploit: date with only punctuation", query: "bulk0000001 before:<>", err: true},
 		{name: "control: valid date excluded", query: "-before:2000-01-01", left: 0},
 		{name: "exploit: invalid date excluded", query: "-before:yesterday", err: true},
 		{name: "control: valid time zone", query: "before:2100-01-01", tz: "Pacific/Auckland", left: 0},
@@ -44,6 +48,15 @@ func TestSearchTermsAreNotDropped(t *testing.T) {
 		{name: "exploit: empty message ID excluded", query: "-message-id:", err: true},
 		{name: "control: a word", query: "common", left: 0},
 		{name: "exploit: only punctuation", query: ",", err: true},
+		{name: "control: larger than zero bytes", query: "larger:0", left: 0},
+		{name: "control: smaller than zero bytes", query: "smaller:0", left: 5},
+		{name: "exploit: invalid larger size", query: "larger:abc", err: true},
+		{name: "exploit: unsupported smaller size unit", query: "smaller:1gb", err: true},
+		{name: "exploit: empty larger size", query: "larger:", err: true},
+		{name: "exploit: empty larger size with a term", query: "bulk0000001 larger:", err: true},
+		{name: "exploit: empty smaller size with a term", query: "bulk0000001 smaller:", err: true},
+		{name: "exploit: invalid size with a term", query: "bulk0000001 larger:xyz", err: true},
+		{name: "exploit: invalid size excluded", query: "-smaller:xyz", err: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reset(t)
@@ -116,6 +129,36 @@ func TestSearchListsWithoutTerms(t *testing.T) {
 	}
 	if _, err := SearchUnreadCount("before:yesterday", "", 0); err == nil {
 		t.Error("SearchUnreadCount with an invalid date: no error")
+	}
+
+	// a date and a size are always needed, so a missing one is an error here too
+	for _, q := range []string{"before:", "after:", "-before:", "-after:", "larger:", "smaller:", "-larger:", "larger:abc"} {
+		if _, _, err := Search(q, "", 0, 0, 50); err == nil {
+			t.Errorf("Search(%q): no error", q)
+		}
+	}
+}
+
+// A size of 0 used to be searched for as text, so it matched a message which contains the search itself.
+func TestSearchZeroSizeIsNotText(t *testing.T) {
+	setup("")
+	defer Close()
+	_ = DeleteAllMessages()
+
+	msg := []byte("From: from@example.com\r\nTo: to@example.com\r\nSubject: about smaller:0\r\n\r\nHello\r\n")
+	if _, err := Store(&msg, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for q, want := range map[string]int{
+		"about":      1, // control: the message is found by its text
+		"smaller:1m": 1, // control: a size which is not 0
+		"smaller:0":  0, // no message is smaller than 0 bytes
+		"-smaller:0": 1,
+	} {
+		if _, total, err := Search(q, "", 0, 0, 50); err != nil || total != want {
+			t.Errorf("Search(%q): %d results, error %v, want %d", q, total, err, want)
+		}
 	}
 }
 

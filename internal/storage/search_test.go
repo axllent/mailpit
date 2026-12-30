@@ -871,12 +871,17 @@ func TestSizeToBytes(t *testing.T) {
 	tests["1 kB"] = 1024
 	tests["1.5M"] = 1572864
 	tests["1234567890"] = 1234567890
-	tests["invalid"] = 0
-	tests["1.2.3"] = 0
-	tests["1.2.3M"] = 0
+	tests["0"] = 0
+	tests["0k"] = 0
 
 	for search, expected := range tests {
-		res := sizeToBytes(search)
+		res, ok := sizeToBytes(search)
+		assertEqual(t, ok, true, search+" is a size")
 		assertEqual(t, res, expected, "size does not match")
+	}
+
+	for _, search := range []string{"", "invalid", "1.2.3", "1.2.3M", "-1", "1e30", "12x", "1gb"} {
+		_, ok := sizeToBytes(search)
+		assertEqual(t, ok, false, search+" is not a size")
 	}
 }
