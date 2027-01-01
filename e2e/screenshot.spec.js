@@ -148,7 +148,7 @@ test("image addresses are not changed", async ({ page, request }) => {
 	// "&copy" is also an HTML entity, and must not become a copyright sign
 	const names = ["img", "style", "background", "inline"];
 	const url = (name) => `http://img.test/${name}.png?a=1&copy=2`;
-	const attribute = (name) => url(name).replace("&", "&amp;");
+	const attribute = (name) => url(name).replaceAll("&", "&amp;");
 
 	const proxied = new Set();
 	const image = { contentType: "image/png", body: Buffer.from(PNG_BASE64, "base64") };
