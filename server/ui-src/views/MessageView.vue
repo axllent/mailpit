@@ -391,7 +391,8 @@ export default {
 		},
 
 		screenshotMessageHTML() {
-			this.$refs.ScreenshotRef.initScreenshot();
+			// use the same light or dark mode as the preview
+			this.$refs.ScreenshotRef.initScreenshot(this.$refs.MessageRef?.previewScheme);
 		},
 
 		// toggle current message read status
@@ -727,7 +728,7 @@ export default {
 						{{ errorMessage }}
 					</h3>
 				</template>
-				<Message v-else-if="message" :key="message.ID" :message="message" />
+				<Message v-else-if="message" ref="MessageRef" :key="message.ID" :message="message" />
 			</div>
 		</div>
 	</div>

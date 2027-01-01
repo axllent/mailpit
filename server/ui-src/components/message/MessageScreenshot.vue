@@ -3,6 +3,7 @@ import AjaxLoader from "../AjaxLoader.vue";
 import CommonMixins from "../../mixins/CommonMixins";
 import { domToPng } from "modern-screenshot";
 import DOMPurify from "dompurify";
+import { applyColorScheme } from "../../utils/colorScheme";
 import { screenshotProxyURL } from "../../utils/screenshotProxyURL";
 
 export default {
@@ -22,13 +23,15 @@ export default {
 	data() {
 		return {
 			html: false,
+			scheme: "light", // light or dark mode of the email
 			loading: 0,
 		};
 	},
 
 	methods: {
-		initScreenshot() {
+		initScreenshot(scheme = "light") {
 			this.loading = 1;
+			this.scheme = scheme;
 			const baseUrl = `${location.protocol}//${location.host}/`;
 			// absolute proxy URL
 			const proxy = new URL(this.resolve("/proxy"), baseUrl);
@@ -133,6 +136,10 @@ export default {
 				}
 			}
 
+			// Set this before the HTML is loaded, so the browser only loads the <picture> images it needs.
+			// The styles are done once loaded, as changes to those are not part of the serialized HTML.
+			applyColorScheme(doc, this.scheme);
+
 			// set html with manipulated document content
 			this.html = new XMLSerializer().serializeToString(doc);
 		},
@@ -140,6 +147,27 @@ export default {
 		// HTML decode function
 		decodeEntities(s) {
 			return new DOMParser().parseFromString(s, "text/html").body.textContent;
+		},
+
+		// The color behind the email, which is not part of the screenshot as that is of the body only.
+		backgroundColor(doc) {
+			const root = doc.defaultView.getComputedStyle(doc.documentElement).backgroundColor;
+			if (root.startsWith("rgb(")) {
+				return root; // set by the email (a transparent color is rgba)
+			}
+
+			// what the browser uses, which is dark if the email supports dark mode and is shown in it
+			const probe = doc.createElement("div");
+			probe.style.setProperty("background-color", "Canvas", "important");
+			doc.documentElement.appendChild(probe);
+			const canvas = doc.defaultView.getComputedStyle(probe).backgroundColor;
+			probe.remove();
+
+			// the preview is transparent if both the email and Mailpit are dark
+			if (canvas !== "rgb(255, 255, 255)" && document.documentElement.getAttribute("data-bs-theme") === "dark") {
+				return window.getComputedStyle(document.body).backgroundColor;
+			}
+			return canvas;
 		},
 
 		doScreenshot() {
@@ -167,6 +195,8 @@ export default {
 			// set the iframe width
 			i.style.width = width + "px";
 
+			applyColorScheme(i.contentWindow.document, this.scheme);
+
 			const body = i.contentWindow.document.querySelector("body");
 
 			// Add body padding to prevent content touching edge of screenshot.
@@ -174,7 +204,7 @@ export default {
 
 			// take screenshot of iframe
 			domToPng(body, {
-				backgroundColor: "#ffffff",
+				backgroundColor: this.backgroundColor(i.contentWindow.document),
 				height: i.contentWindow.document.body.scrollHeight,
 				width,
 				// remove the transparent 8px top and left gap from html object (default browser margins).
