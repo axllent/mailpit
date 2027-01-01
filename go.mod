@@ -24,7 +24,6 @@ require (
 	github.com/swaggest/openapi-go v0.2.61
 	github.com/tg123/go-htpasswd v1.2.5
 	github.com/vanng822/css v1.0.1
-	github.com/vanng822/go-premailer v1.39.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/image v0.49.0
 	golang.org/x/net v0.65.0
