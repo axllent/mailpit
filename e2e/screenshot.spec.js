@@ -94,48 +94,59 @@ for (const os of ["light", "dark"]) {
 	});
 }
 
-test("responsive images are loaded through the proxy", async ({ page, request }) => {
-	// any other address is blocked by the content security policy
+// Images are solid colors by name. Any address which is not proxied is blocked by the content security policy.
+const routeImages = async (page) => {
 	const colors = { "dark.png": DARK_BLOCK, "light.png": LIGHT_BLOCK, "narrow.png": "1,1,1", "wide.png": "2,2,2" };
 	const image = (url) => ({
 		contentType: "image/svg+xml",
 		body: `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="100"><rect width="900" height="100" fill="rgb(${colors[url.split("/").pop()]})"/></svg>`,
 	});
 	await page.route("http://img.test/**", (route) => route.fulfill(image(route.request().url())));
-	await page.route("**/proxy?*", (route) => {
-		const data = atob(new URL(route.request().url()).searchParams.get("data"));
-		return route.fulfill(image(data));
-	});
+	await page.route("**/proxy?*", (route) =>
+		route.fulfill(image(atob(new URL(route.request().url()).searchParams.get("data")))),
+	);
+};
 
-	const img = (attributes) => `<img style="display: block; width: 100%; height: 100px" ${attributes}>`;
-	const email = (content) =>
-		`<html><head><meta name="color-scheme" content="light dark"></head><body>${content}<p>Hi</p></body></html>`;
-	const check = async (content, color) => {
-		await clearMailbox(request);
-		await open(page, request, email(content));
-		expect((await screenshot(page)).block).toBe(color);
-	};
+const img = (attributes) => `<img style="display: block; width: 100%; height: 100px" ${attributes}>`;
+const email = (content) =>
+	`<html><head><meta name="color-scheme" content="light dark"></head><body>${content}<p>Hi</p></body></html>`;
 
-	const themed = `<picture><source srcset="http://img.test/w_1,h_1/dark.png 1x" media="(prefers-color-scheme: dark)">${img('src="http://img.test/light.png"')}</picture>`;
-	await check(themed, LIGHT_BLOCK);
+test("images for light and dark mode are included", async ({ page, request }) => {
+	await routeImages(page);
+	const source = '<source srcset="http://img.test/w_1,h_1/dark.png 1x" media="(prefers-color-scheme: dark)">';
+	await open(page, request, email(`<picture>${source}${img('src="http://img.test/light.png"')}</picture>`));
+	expect((await screenshot(page)).block).toBe(LIGHT_BLOCK);
 	await page.getByTestId("toggle-email-scheme").click();
 	expect((await screenshot(page)).block).toBe(DARK_BLOCK);
+});
 
-	await check(img('src="http://img.test/light.png" srcset="http://img.test/dark.png 1x"'), DARK_BLOCK);
-
-	// chosen by the width of the preview
-	await check(
-		`<picture><source srcset="http://img.test/narrow.png" media="(max-width: 480px)">${img('src="http://img.test/wide.png"')}</picture>`,
-		"2,2,2",
-	);
+test("images chosen by width match the preview", async ({ page, request }) => {
+	await routeImages(page);
+	const source = '<source srcset="http://img.test/narrow.png" media="(max-width: 480px)">';
+	await open(page, request, email(`<picture>${source}${img('src="http://img.test/wide.png"')}</picture>`));
+	expect((await screenshot(page)).block).toBe("2,2,2");
 	await page.getByTitle("Switch to phone view").click();
 	await expect(page.locator("#responsive-view")).toHaveCSS("width", "376px");
 	expect((await screenshot(page)).block).toBe("1,1,1");
 });
 
+for (const [name, content] of [
+	["srcset images", img('src="http://img.test/light.png" srcset="http://img.test/dark.png 1x"')],
+	...["", "'", "&quot;"].map((quote) => [
+		`inline background images (quote: ${quote || "none"})`,
+		`<div style="height: 100px; background: url(${quote}http://img.test/dark.png${quote})"></div>`,
+	]),
+]) {
+	test(`${name} are included`, async ({ page, request }) => {
+		await routeImages(page);
+		await open(page, request, email(content));
+		expect((await screenshot(page)).block).toBe(DARK_BLOCK);
+	});
+}
+
 test("image addresses are not changed", async ({ page, request }) => {
 	// "&copy" is also an HTML entity, and must not become a copyright sign
-	const names = ["img", "style", "background"];
+	const names = ["img", "style", "background", "inline"];
 	const url = (name) => `http://img.test/${name}.png?a=1&copy=2`;
 	const attribute = (name) => url(name).replace("&", "&amp;");
 
@@ -152,7 +163,8 @@ test("image addresses are not changed", async ({ page, request }) => {
 		page,
 		request,
 		`<html><head><style>p { background: url("${url("style")}") }</style></head><body><img src="${attribute("img")}">
-		<table><tr><td background="${attribute("background")}"><p>Hi</p></td></tr></table></body></html>`,
+		<table><tr><td background="${attribute("background")}"><p>Hi</p></td></tr></table>
+		<div style="background: url(&quot;${attribute("inline")}&quot;)">x</div></body></html>`,
 	);
 	await screenshot(page);
 	expect([...proxied].sort()).toEqual(names.map(url).sort());

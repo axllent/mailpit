@@ -75,7 +75,7 @@ var (
 
 	linkRe = regexp.MustCompile(`(?i)^https?:\/\/`)
 
-	urlRe = regexp.MustCompile(`(?mU)url\(('|")?(https?:\/\/[^)'"]+)('|")?\)`)
+	urlRe = regexp.MustCompile(`(?miU)url\(('|")?(https?:\/\/[^)'"]+)('|")?\)`)
 
 	assetsMutex sync.Mutex
 
@@ -530,12 +530,17 @@ func buildAssets(id string) (MessageAssets, error) {
 	})
 
 	// url(<>) links in style blocks
-	matches := urlRe.FindAllStringSubmatch(html, -1)
-	for _, match := range matches {
-		if len(match) >= 3 {
+	addCSS := func(css string) {
+		for _, match := range urlRe.FindAllStringSubmatch(css, -1) {
 			add(match[2])
 		}
 	}
+	addCSS(html)
+
+	// url(<>) links in style attributes, which may contain HTML entities (eg: &quot; and &amp;)
+	doc.Find("[style]").Each(func(_ int, s *goquery.Selection) {
+		addCSS(s.AttrOr("style", ""))
+	})
 
 	return MessageAssets{
 		ID:      id,

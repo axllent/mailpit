@@ -41,6 +41,13 @@ export default {
 			const proxy = new URL(this.resolve("/proxy"), baseUrl);
 			const proxyURL = (src) => screenshotProxyURL(proxy, this.message.ID, src);
 			const urlRegex = /(url\(('|")?(https?:\/\/[^)'"]+)('|")?\))/gim;
+			// replace any url(...) links in CSS
+			const proxyCSS = (css) =>
+				css.replaceAll(urlRegex, (match, _url, quote = "", src) =>
+					src.indexOf(window.location.origin + window.location.pathname) !== 0
+						? `url(${quote}${proxyURL(src)}${quote})`
+						: match,
+				);
 
 			// remove base tag, if set
 			let h = this.message.HTML.replace(/<base .*>/im, "");
@@ -94,9 +101,12 @@ export default {
 			// replace any url(...) links in <style> blocks
 			const styles = doc.getElementsByTagName("style");
 			for (const i of styles) {
-				i.innerHTML = i.innerHTML.replaceAll(urlRegex, (_match, _url, quote = "", src) => {
-					return `url(${quote}${proxyURL(src)}${quote})`;
-				});
+				i.innerHTML = proxyCSS(i.innerHTML);
+			}
+
+			// replace any url(...) links in style attributes
+			for (const i of doc.querySelectorAll('[style*="url(" i]')) {
+				i.setAttribute("style", proxyCSS(i.getAttribute("style")));
 			}
 
 			// replace stylesheet links with proxy links
