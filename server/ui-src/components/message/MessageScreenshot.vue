@@ -3,7 +3,8 @@ import AjaxLoader from "../AjaxLoader.vue";
 import CommonMixins from "../../mixins/CommonMixins";
 import { domToPng } from "modern-screenshot";
 import DOMPurify from "dompurify";
-import { screenshotProxyURL } from "../../utils/screenshotProxyURL";
+import { applyColorScheme } from "../../utils/colorScheme";
+import { replaceSrcset, screenshotProxyURL } from "../../utils/screenshotProxyURL";
 
 export default {
 	components: {
@@ -22,18 +23,31 @@ export default {
 	data() {
 		return {
 			html: false,
+			scheme: "light", // light or dark mode of the email
+			width: 0, // width of the iframe
+			// Body padding added to the left and right of the email, so the content does not touch the edge.
+			padding: 8,
 			loading: 0,
 		};
 	},
 
 	methods: {
-		initScreenshot() {
+		initScreenshot(scheme = "light") {
 			this.loading = 1;
+			this.scheme = scheme;
+			this.width = this.screenshotWidth();
 			const baseUrl = `${location.protocol}//${location.host}/`;
 			// absolute proxy URL
 			const proxy = new URL(this.resolve("/proxy"), baseUrl);
-			const proxyURL = (src) => screenshotProxyURL(proxy, this.message.ID, this.decodeEntities(src));
+			const proxyURL = (src) => screenshotProxyURL(proxy, this.message.ID, src);
 			const urlRegex = /(url\(('|")?(https?:\/\/[^)'"]+)('|")?\))/gim;
+			// replace any url(...) links in CSS
+			const proxyCSS = (css) =>
+				css.replaceAll(urlRegex, (match, _url, quote = "", src) =>
+					src.indexOf(window.location.origin + window.location.pathname) !== 0
+						? `url(${quote}${proxyURL(src)}${quote})`
+						: match,
+				);
 
 			// remove base tag, if set
 			let h = this.message.HTML.replace(/<base .*>/im, "");
@@ -87,9 +101,12 @@ export default {
 			// replace any url(...) links in <style> blocks
 			const styles = doc.getElementsByTagName("style");
 			for (const i of styles) {
-				i.innerHTML = i.innerHTML.replaceAll(urlRegex, (_match, _url, quote = "", src) => {
-					return `url(${quote}${proxyURL(src)}${quote})`;
-				});
+				i.innerHTML = proxyCSS(i.innerHTML);
+			}
+
+			// replace any url(...) links in style attributes
+			for (const i of doc.querySelectorAll('[style*="url(" i]')) {
+				i.setAttribute("style", proxyCSS(i.getAttribute("style")));
 			}
 
 			// replace stylesheet links with proxy links
@@ -118,6 +135,19 @@ export default {
 				}
 			}
 
+			// replace responsive images with proxy links
+			for (const i of doc.querySelectorAll("img[srcset], source[srcset]")) {
+				i.setAttribute(
+					"srcset",
+					replaceSrcset(i.getAttribute("srcset"), (src) =>
+						src.match(/^https?:\/\//i) &&
+						src.indexOf(window.location.origin + window.location.pathname) !== 0
+							? proxyURL(src)
+							: src,
+					),
+				);
+			}
+
 			// replace background="" attributes with proxy links
 			const backgrounds = doc.querySelectorAll("[background]");
 			for (const i of backgrounds) {
@@ -133,16 +163,37 @@ export default {
 				}
 			}
 
+			// Set this before the HTML is loaded, so the browser only loads the <picture> images it needs.
+			// The styles are done once loaded, as changes to those are not part of the serialized HTML.
+			applyColorScheme(doc, this.scheme);
+
 			// set html with manipulated document content
 			this.html = new XMLSerializer().serializeToString(doc);
 		},
 
-		// HTML decode function
-		decodeEntities(s) {
-			return new DOMParser().parseFromString(s, "text/html").body.textContent;
+		// The color behind the email, which is not part of the screenshot as that is of the body only.
+		backgroundColor(doc) {
+			const root = doc.defaultView.getComputedStyle(doc.documentElement).backgroundColor;
+			if (root.startsWith("rgb(")) {
+				return root; // set by the email (a transparent color is rgba)
+			}
+
+			// what the browser uses, which is dark if the email supports dark mode and is shown in it
+			const probe = doc.createElement("div");
+			probe.style.setProperty("background-color", "Canvas", "important");
+			doc.documentElement.appendChild(probe);
+			const canvas = doc.defaultView.getComputedStyle(probe).backgroundColor;
+			probe.remove();
+
+			// the preview is transparent if both the email and Mailpit are dark
+			if (canvas !== "rgb(255, 255, 255)" && document.documentElement.getAttribute("data-bs-theme") === "dark") {
+				return window.getComputedStyle(document.body).backgroundColor;
+			}
+			return canvas;
 		},
 
-		doScreenshot() {
+		// The width is set before the iframe loads, as the email may use different images depending on it.
+		screenshotWidth() {
 			let width = document.getElementById("message-view").getBoundingClientRect().width;
 
 			const prev = document.getElementById("preview-html");
@@ -154,29 +205,37 @@ export default {
 				width = 300;
 			}
 
-			const i = document.getElementById("screenshot-html");
-
-			// Body padding added below (left and right), so the content keeps the intended viewport width.
+			// Add the body padding, so the content keeps the intended viewport width.
 			// The phone & tablet previews already include this padding in their width.
-			const padding = 8;
 			const rv = document.getElementById("responsive-view");
 			if (!rv || !(rv.classList.contains("phone") || rv.classList.contains("tablet"))) {
-				width += padding * 2;
+				width += this.padding * 2;
 			}
 
-			// set the iframe width
-			i.style.width = width + "px";
+			return width;
+		},
+
+		doScreenshot() {
+			const i = document.getElementById("screenshot-html");
+
+			applyColorScheme(i.contentWindow.document, this.scheme);
 
 			const body = i.contentWindow.document.querySelector("body");
 
-			// Add body padding to prevent content touching edge of screenshot.
-			body.style.padding = padding + "px";
+			body.style.padding = this.padding + "px";
 
 			// take screenshot of iframe
 			domToPng(body, {
-				backgroundColor: "#ffffff",
+				backgroundColor: this.backgroundColor(i.contentWindow.document),
 				height: i.contentWindow.document.body.scrollHeight,
-				width,
+				width: this.width,
+				// Safari does not run event listeners in the sandboxed iframe, so the library would wait 30 seconds
+				// for its final image to load there. This makes it create that image in this document instead.
+				onCreateForeignObjectSvg: (svg) => {
+					Object.defineProperty(svg, "ownerDocument", { value: document });
+				},
+				// the image which the browser chose is used, so it must not choose again from the sources
+				filter: (node) => node.nodeName !== "SOURCE" || node.parentNode?.nodeName !== "PICTURE",
 				// remove the transparent 8px top and left gap from html object (default browser margins).
 				style: {
 					margin: "0",
@@ -202,6 +261,7 @@ export default {
 		sandbox="allow-same-origin"
 		frameborder="0"
 		style="position: absolute; margin-left: -100000px"
+		:style="{ width: width + 'px' }"
 		@load="doScreenshot"
 	>
 	</iframe>

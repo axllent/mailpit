@@ -8,6 +8,7 @@ import Tags from "bootstrap5-tags";
 import { Tooltip } from "bootstrap";
 import commonMixins from "../../mixins/CommonMixins";
 import { mailbox } from "../../stores/mailbox";
+import { applyColorScheme } from "../../utils/colorScheme";
 import { sanitizeHTML } from "../../utils/sanitize";
 import { extractStructuredData, mayHaveStructuredData } from "../../utils/structuredData";
 import { textToHTML } from "../../utils/textToHTML";
@@ -58,6 +59,9 @@ export default {
 			showMobileButtons: false,
 			showUnsubscribe: false,
 			scaleHTMLPreview: "display",
+			mailpitScheme: "light", // "light" or "dark", from the Mailpit theme
+			emailScheme: false, // overrides mailpitScheme for this message only
+			hasColorSchemes: false, // the email has light or dark styles
 			// keys names match bootstrap icon names
 			responsiveSizes: {
 				// widths include 2 x 8px body padding (see applyPreviewPadding), so the
@@ -70,6 +74,15 @@ export default {
 	},
 
 	computed: {
+		// the light or dark mode the email is shown in
+		previewScheme() {
+			return this.emailScheme || this.mailpitScheme;
+		},
+
+		otherScheme() {
+			return this.previewScheme === "dark" ? "light" : "dark";
+		},
+
 		// both spam services are enabled, so tabs must identify which is which
 		showSpamServiceNames() {
 			return !!(mailbox.uiConfig.SpamAssassin && mailbox.uiConfig.Rspamd);
@@ -141,6 +154,17 @@ export default {
 
 		window.addEventListener("resize", this.resizeIFrames);
 
+		// emails follow the Mailpit theme, including when it is changed
+		this.setMailpitScheme();
+		this.themeObserver = new MutationObserver(() => {
+			this.setMailpitScheme();
+			this.emailScheme = false;
+			this.applyPreviewColorScheme();
+			this.resizeIFrames();
+		});
+		this.themeObserver.observe(document.documentElement, { attributeFilter: ["data-bs-theme"] });
+		this.waitForPreview();
+
 		const headersTab = document.getElementById("nav-headers-tab");
 		headersTab.addEventListener("shown.bs.tab", () => {
 			this.loadHeaders = true;
@@ -163,6 +187,12 @@ export default {
 				}, 200);
 			});
 		});
+	},
+
+	beforeUnmount() {
+		window.removeEventListener("resize", this.resizeIFrames);
+		this.themeObserver.disconnect();
+		window.cancelAnimationFrame(this.previewFrame);
 	},
 
 	methods: {
@@ -241,7 +271,43 @@ export default {
 			}
 		},
 
+		setMailpitScheme() {
+			const dark = document.documentElement.getAttribute("data-bs-theme") === "dark";
+			this.mailpitScheme = dark ? "dark" : "light";
+		},
+
+		// switch the email between light and dark, without changing the Mailpit theme
+		toggleEmailScheme() {
+			this.emailScheme = this.otherScheme;
+			this.applyPreviewColorScheme();
+			this.resizeIFrames();
+		},
+
+		// Use the light or dark styles of the email (if any) which match the preview, not the OS.
+		applyPreviewColorScheme() {
+			const doc = document.getElementById("preview-html")?.contentDocument;
+			if (doc) {
+				this.hasColorSchemes = applyColorScheme(doc, this.previewScheme);
+			}
+		},
+
+		// The iframe load event waits for all images, so apply the color scheme once the HTML is parsed
+		// to avoid showing the wrong one until then. It is applied again on load, for late stylesheets.
+		waitForPreview() {
+			const doc = document.getElementById("preview-html")?.contentDocument;
+			if (!doc) {
+				return; // no HTML
+			}
+			if (doc.URL === "about:srcdoc" && doc.readyState !== "loading") {
+				this.applyPreviewColorScheme();
+				return;
+			}
+			this.previewFrame = window.requestAnimationFrame(this.waitForPreview);
+		},
+
 		onPreviewLoad(el) {
+			window.cancelAnimationFrame(this.previewFrame);
+			this.applyPreviewColorScheme();
 			this.applyPreviewPadding();
 			this.resizeIframe(el);
 		},
@@ -814,17 +880,30 @@ export default {
 				</span>
 			</button>
 
-			<div v-if="showMobileButtons" class="d-none d-lg-block ms-auto me-3">
-				<template v-for="(_, key) in responsiveSizes" :key="'responsive_' + key">
-					<button
-						class="btn"
-						:disabled="scaleHTMLPreview == key"
-						:title="'Switch to ' + key + ' view'"
-						@click="scaleHTMLPreview = key"
-					>
-						<i class="bi" :class="'bi-' + key"></i>
-					</button>
-				</template>
+			<div v-if="showMobileButtons" class="d-flex ms-auto me-lg-3">
+				<button
+					v-if="hasColorSchemes"
+					type="button"
+					class="btn"
+					data-testid="toggle-email-scheme"
+					:title="'Show this email in ' + otherScheme + ' mode'"
+					:aria-label="'Show this email in ' + otherScheme + ' mode'"
+					@click="toggleEmailScheme"
+				>
+					<i class="bi" :class="otherScheme === 'dark' ? 'bi-moon-stars-fill' : 'bi-sun-fill'"></i>
+				</button>
+				<div class="d-none d-lg-block">
+					<template v-for="(_, key) in responsiveSizes" :key="'responsive_' + key">
+						<button
+							class="btn"
+							:disabled="scaleHTMLPreview == key"
+							:title="'Switch to ' + key + ' view'"
+							@click="scaleHTMLPreview = key"
+						>
+							<i class="bi" :class="'bi-' + key"></i>
+						</button>
+					</template>
+				</div>
 			</div>
 		</nav>
 
@@ -839,14 +918,16 @@ export default {
 			>
 				<div id="responsive-view" :class="scaleHTMLPreview" :style="responsiveSizes[scaleHTMLPreview]">
 					<!-- allow-downloads is required for links to Content-Disposition: attachment URLs (#760).
-					Scripts remain disallowed and meta refresh is stripped, so downloads need a user click. -->
+					Scripts remain disallowed and meta refresh is stripped, so downloads need a user click.
+					Do not set a background or color-scheme on the iframe: browsers paint it white in dark mode unless
+					the email declares dark mode support, in which case its default text is light (#828). -->
 					<iframe
 						id="preview-html"
 						target-blank=""
 						class="tab-pane d-block"
 						:srcdoc="sanitizedHTML"
 						frameborder="0"
-						style="width: 100%; height: 100%; background: #fff"
+						style="width: 100%; height: 100%"
 						sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads"
 						@load="onPreviewLoad"
 					>

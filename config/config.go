@@ -266,22 +266,22 @@ type autoTag struct {
 
 // SMTPRelayConfigStruct struct for parsing yaml & storing variables
 type SMTPRelayConfigStruct struct {
-	Host                    string         `yaml:"host"`               // SMTP host
-	Port                    int            `yaml:"port"`               // SMTP port
-	STARTTLS                bool           `yaml:"starttls"`           // whether to use STARTTLS
-	TLS                     bool           `yaml:"tls"`                // whether to use TLS
-	AllowInsecure           bool           `yaml:"allow-insecure"`     // allow insecure authentication, ignore TLS validation
-	Auth                    string         `yaml:"auth"`               // none, plain, login, cram-md5
-	Username                string         `yaml:"username"`           // plain & cram-md5
-	Password                string         `yaml:"password"`           // plain
-	Secret                  string         `yaml:"secret"`             // cram-md5
-	ReturnPath              string         `yaml:"return-path"`        // allow overriding the bounce address
-	OverrideFrom            string         `yaml:"override-from"`      // allow overriding of the from address
-	SubjectPrefix           string         `yaml:"subject-prefix"`     // text to prepend to the Subject
-	AllowedRecipients       string         `yaml:"allowed-recipients"` // regex, if set needs to match for mails to be relayed
-	AllowedRecipientsRegexp *regexp.Regexp // compiled regexp using AllowedRecipients
-	BlockedRecipients       string         `yaml:"blocked-recipients"` // regex, if set prevents relating to these addresses
-	BlockedRecipientsRegexp *regexp.Regexp // compiled regexp using BlockedRecipients
+	Host                    string         `yaml:"host"`                 // SMTP host
+	Port                    int            `yaml:"port"`                 // SMTP port
+	STARTTLS                bool           `yaml:"starttls"`             // whether to use STARTTLS
+	TLS                     bool           `yaml:"tls"`                  // whether to use TLS
+	AllowInsecure           bool           `yaml:"allow-insecure"`       // allow insecure authentication, ignore TLS validation
+	Auth                    string         `yaml:"auth"`                 // none, plain, login, cram-md5
+	Username                string         `yaml:"username"`             // plain & cram-md5
+	Password                string         `yaml:"password"`             // plain
+	Secret                  string         `yaml:"secret"`               // cram-md5
+	ReturnPath              string         `yaml:"return-path"`          // allow overriding the bounce address
+	OverrideFrom            string         `yaml:"override-from"`        // allow overriding of the from address
+	SubjectPrefix           string         `yaml:"subject-prefix"`       // text to prepend to the Subject
+	AllowedRecipients       string         `yaml:"allowed-recipients"`   // regex, if set needs to match for mails to be relayed
+	AllowedRecipientsRegexp *regexp.Regexp `yaml:"-"`                    // compiled regexp using AllowedRecipients, not read from the file
+	BlockedRecipients       string         `yaml:"blocked-recipients"`   // regex, if set prevents relating to these addresses
+	BlockedRecipientsRegexp *regexp.Regexp `yaml:"-"`                    // compiled regexp using BlockedRecipients, not read from the file
 	PreserveMessageIDs      bool           `yaml:"preserve-message-ids"` // preserve the original Message-ID when relaying
 	ForwardSMTPErrors       bool           `yaml:"forward-smtp-errors"`  // whether to log smtp-errors or forward them to upstream-client
 }
