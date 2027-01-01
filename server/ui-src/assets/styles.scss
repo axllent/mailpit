@@ -56,9 +56,9 @@
 	}
 }
 
-// width required by the message tabs and the preview size buttons, followed by the
+// width required by the message tabs, the color scheme & preview size buttons, followed by the
 // approximate width of each check tab
-$nav-tab-base-width: 610px;
+$nav-tab-base-width: 655px;
 $nav-tab-check-width: 130px;
 
 @for $n from 1 through 4 {
@@ -251,7 +251,8 @@ $nav-tab-check-width: 130px;
 
 		iframe {
 			height: 100% !important;
-			background: #fff;
+			// hide the device frame behind emails with a transparent background
+			background: var(--bs-body-bg);
 		}
 	}
 
