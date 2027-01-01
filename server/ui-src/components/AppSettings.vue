@@ -48,6 +48,10 @@ export default {
 	mounted() {
 		this.setTheme();
 
+		// follow the OS when it changes between light and dark
+		this.darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+		this.darkQuery.addEventListener("change", this.onOSThemeChange);
+
 		mailbox.skipConfirmations = localStorage.getItem("mp-skip-confirmations");
 
 		window.setTimeout(() => {
@@ -56,7 +60,17 @@ export default {
 		}, 500);
 	},
 
+	beforeUnmount() {
+		this.darkQuery.removeEventListener("change", this.onOSThemeChange);
+	},
+
 	methods: {
+		onOSThemeChange() {
+			if (this.theme === "auto") {
+				this.setTheme();
+			}
+		},
+
 		setTheme() {
 			document.documentElement.removeAttribute("data-mp-theme");
 
