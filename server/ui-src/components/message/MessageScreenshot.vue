@@ -39,7 +39,7 @@ export default {
 			const baseUrl = `${location.protocol}//${location.host}/`;
 			// absolute proxy URL
 			const proxy = new URL(this.resolve("/proxy"), baseUrl);
-			const proxyURL = (src) => screenshotProxyURL(proxy, this.message.ID, this.decodeEntities(src));
+			const proxyURL = (src) => screenshotProxyURL(proxy, this.message.ID, src);
 			const urlRegex = /(url\(('|")?(https?:\/\/[^)'"]+)('|")?\))/gim;
 
 			// remove base tag, if set
@@ -132,7 +132,7 @@ export default {
 					replaceSrcset(i.getAttribute("srcset"), (src) =>
 						src.match(/^https?:\/\//i) &&
 						src.indexOf(window.location.origin + window.location.pathname) !== 0
-							? screenshotProxyURL(proxy, this.message.ID, src)
+							? proxyURL(src)
 							: src,
 					),
 				);
@@ -159,11 +159,6 @@ export default {
 
 			// set html with manipulated document content
 			this.html = new XMLSerializer().serializeToString(doc);
-		},
-
-		// HTML decode function
-		decodeEntities(s) {
-			return new DOMParser().parseFromString(s, "text/html").body.textContent;
 		},
 
 		// The color behind the email, which is not part of the screenshot as that is of the body only.
@@ -224,6 +219,11 @@ export default {
 				backgroundColor: this.backgroundColor(i.contentWindow.document),
 				height: i.contentWindow.document.body.scrollHeight,
 				width: this.width,
+				// Safari does not run event listeners in the sandboxed iframe, so the library would wait 30 seconds
+				// for its final image to load there. This makes it create that image in this document instead.
+				onCreateForeignObjectSvg: (svg) => {
+					Object.defineProperty(svg, "ownerDocument", { value: document });
+				},
 				// the image which the browser chose is used, so it must not choose again from the sources
 				filter: (node) => node.nodeName !== "SOURCE" || node.parentNode?.nodeName !== "PICTURE",
 				// remove the transparent 8px top and left gap from html object (default browser margins).

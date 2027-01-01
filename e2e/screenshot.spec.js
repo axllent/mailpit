@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { clearMailbox, row, sendMessage } from "./helpers.js";
+import { PNG_BASE64, clearMailbox, row, sendMessage } from "./helpers.js";
 
 // HTML screenshots use the light or dark mode the email is previewed in, not that of the OS (#828).
 
@@ -131,4 +131,29 @@ test("responsive images are loaded through the proxy", async ({ page, request })
 	await page.getByTitle("Switch to phone view").click();
 	await expect(page.locator("#responsive-view")).toHaveCSS("width", "376px");
 	expect((await screenshot(page)).block).toBe("1,1,1");
+});
+
+test("image addresses are not changed", async ({ page, request }) => {
+	// "&copy" is also an HTML entity, and must not become a copyright sign
+	const names = ["img", "style", "background"];
+	const url = (name) => `http://img.test/${name}.png?a=1&copy=2`;
+	const attribute = (name) => url(name).replace("&", "&amp;");
+
+	const proxied = new Set();
+	const image = { contentType: "image/png", body: Buffer.from(PNG_BASE64, "base64") };
+	await page.route("http://img.test/**", (route) => route.fulfill(image));
+	await page.route("**/proxy?*", (route) => {
+		const data = Buffer.from(new URL(route.request().url()).searchParams.get("data"), "base64").toString();
+		proxied.add(data.slice(data.indexOf(":") + 1));
+		return route.fulfill(image);
+	});
+
+	await open(
+		page,
+		request,
+		`<html><head><style>p { background: url("${url("style")}") }</style></head><body><img src="${attribute("img")}">
+		<table><tr><td background="${attribute("background")}"><p>Hi</p></td></tr></table></body></html>`,
+	);
+	await screenshot(page);
+	expect([...proxied].sort()).toEqual(names.map(url).sort());
 });
