@@ -2,6 +2,34 @@
 
 Notable changes to Mailpit will be documented in this file.
 
+## [v1.35.2]
+
+### Security
+- Limit the length of media types which are parsed (GHSA-g83v-5h2j-79m9)
+- Limit the work of testing the CSS of HTML checks (GHSA-hcqq-3p5j-gmg4)
+
+### Feature
+- Light/dark mode toggle for HTML email previews ([#828](https://github.com/axllent/mailpit/issues/828))
+- Use the light/dark mode of the preview in HTML screenshots ([#828](https://github.com/axllent/mailpit/issues/828))
+
+### Chore
+- Sign release container images with keyless Cosign ([#819](https://github.com/axllent/mailpit/issues/819))
+- Clarify SMTP STARTTLS and implicit TLS options
+- Update Go dependencies
+- Update node dependencies
+- Update Github Actions dependencies
+
+### Fix
+- Refuse unknown keys in the SMTP relay and forward configuration ([#822](https://github.com/axllent/mailpit/issues/822))
+- Do not read compiled recipient regexps from the relay configuration
+- Return error on invalid larger:/smaller: sizes instead of text-searching them ([#824](https://github.com/axllent/mailpit/issues/824))
+- Refuse searches with a missing before: or after: date
+- Include responsive images in HTML screenshots
+- Update the auto theme when the OS switches between light and dark
+- Screenshot delay in Safari and altered image addresses
+- Include inline background images in HTML screenshots
+
+
 ## [v1.35.1]
 
 ### Security
