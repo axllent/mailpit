@@ -12,7 +12,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/inbucket/html2text v1.0.0
-	github.com/jhillyerd/enmime/v2 v2.5.0
+	github.com/jhillyerd/enmime/v2 v2.6.0
 	github.com/klauspost/compress v1.20.5
 	github.com/leporo/sqlf v1.4.0
 	github.com/pkg/errors v0.9.1
