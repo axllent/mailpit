@@ -69,6 +69,10 @@ var (
 	// cssURLRe matches a url() of a stylesheet
 	cssURLRe = regexp.MustCompile(`(?mi)(url\((\'|\")?([^\)\'\"]+)(\'|\")?\))`)
 
+	// srcsetRe matches each address of a srcset attribute, and its optional size. An address may contain commas, but
+	// does not start or end with one. This must match the same addresses as srcsetRe in utils/screenshotProxyURL.js.
+	srcsetRe = regexp.MustCompile(`([^\t\n\f\r ,][^\t\n\f\r ]*[^\t\n\f\r ,]|[^\t\n\f\r ,])([\t\n\f\r ][^,]*)?(,|$)`)
+
 	linkRe = regexp.MustCompile(`(?i)^https?:\/\/`)
 
 	urlRe = regexp.MustCompile(`(?mU)url\(('|")?(https?:\/\/[^)'"]+)('|")?\)`)
@@ -508,6 +512,13 @@ func buildAssets(id string) (MessageAssets, error) {
 	doc.Find("img").Each(func(_ int, s *goquery.Selection) {
 		if src, exists := s.Attr("src"); exists {
 			add(src)
+		}
+	})
+
+	// responsive images, including the <source> elements of a <picture>
+	doc.Find("img[srcset], source[srcset]").Each(func(_ int, s *goquery.Selection) {
+		for _, match := range srcsetRe.FindAllStringSubmatch(s.AttrOr("srcset", ""), -1) {
+			add(match[1])
 		}
 	})
 
